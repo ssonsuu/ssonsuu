@@ -37,3 +37,6 @@ ISO B4（250 × 353 mm），直向，12pt，左右各 8 題，每頁最多 16 �
 - 五種基礎權重：uniform、power（a、mu、p）、divisor、prime_factor、distinct_prime（p、zero_weight）。負整數取絕對值，零採指定權重；非整數僅支援 uniform / power。預設 uniform。數論函數限絕對值 10^9 以下；新 Domain Parser 整數端點限 10^12，集合最多 100000 元素。
 - 加權獨立抽樣使用正規化機率；均衡抽樣沿用每題重置、每符號獨立的抽樣袋。可用小整數比例時精確分配，否則以至少 1000 格的袋近似，極小權重可能未分配格數。固定數字每題只抽一次。
 - 命名庫分別存於設定 JSON 的 domain_library / distribution_library，Preset 與出題 Preset 內也儲存完整快照，不依賴外部庫檔案。舊版兩欄佔位符自動視為 uniform。
+
+### 等號模板
+Main mode 與 Expansion 支援最外層 `=`（例如 `ax+b=c`、`(x+c)^2=c^2+2cx+x^2`），亦可輸入連續等號。固定數字在整題共用同一抽樣值。Expansion 分別展開各側，不求解或判斷等式真假；若選擇「原式＝展開式」且模板含等號，使用長箭頭區隔原式及展開結果。等號不可放在括號、分數或指數內。

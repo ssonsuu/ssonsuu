@@ -38,8 +38,8 @@ class Node:
     left: object = None
     right: object = None
 
-# 支援 + - * / ^、隱含乘法、括號、大括號、\frac、\cdot、\times、\div。
-TOKEN = re.compile(r'\\[A-Za-z]+|[A-Za-z]|\d+|[+\-*/^(){}]')
+# 支援 = + - * / ^、隱含乘法、括號、大括號、\frac、\cdot、\times、\div。
+TOKEN = re.compile(r'\\[A-Za-z]+|[A-Za-z]|\d+|[+\-*/^(){}=]')
 
 class BalancedSampler:
     """One instance per question; independent shuffled bags per symbol."""
@@ -99,6 +99,9 @@ class Parser:
 
     def parse(self):
         n = self.expr()
+        while self.peek() == '=':
+            self.take('=')
+            n = Node('eq', '=', n, self.expr())
         if self.peek() is not None:
             raise ValueError('模板有多餘符號')
         return n
@@ -189,6 +192,7 @@ def normalize_expression(node, probability=0.8, rng=random):
 
     def render(n):
         k = n.kind
+        if k == 'eq': return render(n.left) + '=' + render(n.right)
         if k == 'num': return number_latex(n.value)
         if k in ('var', 'alg'): return n.value
         if k == 'group': return '(' + render(n.left) + ')'
@@ -252,16 +256,48 @@ def normalize_expression(node, probability=0.8, rng=random):
     return render(node)
 
 
+def question_key(question):
+    """Compare displayed LaTeX, ignoring layout wrappers and whitespace."""
+    expr = question.strip()
+    if expr.startswith('$$') and expr.endswith('$$'):
+        expr = expr[2:-2]
+    prefix = r'\makebox[\linewidth][l]{$\displaystyle '
+    if expr.startswith(prefix) and expr.endswith('$}'):
+        expr = expr[len(prefix):-2]
+    return re.sub(r'\s+', '', expr)
+
+
+def collect_questions(count, candidate, *, unique=False, existing=(), key=question_key):
+    if not 1 <= count <= 10000:
+        raise ValueError('題數須介於 1 與 10000')
+    seen = {question_key(q) for q in existing} if unique else set()
+    result = []
+    failures = 0
+    while len(result) < count:
+        item = candidate()
+        if unique:
+            signature = key(item)
+            if signature in seen:
+                failures += 1
+                if failures >= 1000:
+                    raise ValueError(f'無法產生 {count} 道不同題目：已找到 {len(result)} 道新題，'
+                                     '連續 1000 次抽樣重複。請擴大數字域或減少題數；本次不新增題目。')
+                continue
+            seen.add(signature)
+            failures = 0
+        result.append(item)
+    return result
+
+
 def generate_questions(count, domain, template, probability=0.8,
                        algebra_placeholders='', algebra_domain=('x', 'x^2', 'x^{-1}', '1'), rng=random,
-                       balanced_targets=(), symbol_domains=None):
+                       balanced_targets=(), symbol_domains=None, *, unique=False, existing=()):
     if count <= 0 or not domain:
         raise ValueError('題數與數字定義域不得為空')
-    result = []
-    for _ in range(count):
+    def candidate():
         node = Parser(template, domain, algebra_placeholders, algebra_domain, rng, balanced_targets, symbol_domains).parse()
-        result.append(r'$$\makebox[\linewidth][l]{$\displaystyle ' + normalize_expression(node, probability, rng) + '$}$$')
-    return '\n'.join(result)
+        return r'$$\makebox[\linewidth][l]{$\displaystyle ' + normalize_expression(node, probability, rng) + '$}$$'
+    return '\n'.join(collect_questions(count, candidate, unique=unique, existing=existing))
 
 
 
@@ -459,7 +495,7 @@ def compile_table(rows, settings=None):
     result = {}
     for symbol, row in rows.items():
         kind, spec = row[:2]
-        dist = row[2] if len(row)>2 else 'uniform' 
+        dist = row[2] if len(row)>2 else 'uniform'
         if symbol != '*' and (len(symbol) != 1 or symbol not in string.ascii_letters or symbol == 's'):
             raise ValueError('佔位符必須是單一英文字母，s 為保留符號')
         if kind == 'number' or (kind == 'fixed_number' and symbol != '*'):
@@ -598,7 +634,12 @@ def to_sympy(node):
     raise ValueError('不支援的運算')
 
 
-def generate_expansion(settings):
+def expansion_line(pair, output):
+    a, b = pair
+    return '$$' + (b if output == '展開式' else a if output == '原式' else a + (r'\quad\Longrightarrow\quad ' if '=' in a else '=') + b) + '$$'
+
+
+def generate_expansion(settings, *, existing=()):
     count = int(settings['count'])
     if not 1 <= count <= 10000:
         raise ValueError('題數須介於 1 與 10000')
@@ -608,27 +649,31 @@ def generate_expansion(settings):
     fallback = mapping.pop('*')[1]
     rng = make_rng(settings['random_mode'], settings['seed'])
     targets = parse_targets(settings['balanced_targets']) if settings['random_mode'] == '偽隨機' else ()
-    result = []
-    for _ in range(count):
+    def candidate():
         node = Parser(settings['template'], fallback, rng=rng,
                            balanced_targets=targets, symbol_domains=mapping).parse()
-        value = sp.expand(to_sympy(node))
-        if value.has(sp.zoo, sp.nan, sp.oo, -sp.oo):
-            raise ValueError('生成了未定義的式子')
+        def expand_latex(n):
+            if n.kind == 'eq':
+                return expand_latex(n.left) + '=' + expand_latex(n.right)
+            value = sp.expand(to_sympy(n))
+            if value.has(sp.zoo, sp.nan, sp.oo, -sp.oo):
+                raise ValueError('生成了未定義的式子')
+            return sp.latex(value, order='lex')
+        expanded = expand_latex(node)
         original = normalize_expression(node, p, rng)
-        expanded = sp.latex(value, order='lex')
-        result.append((original, expanded))
-    return result
+        return original, expanded
+    output = settings.get('expansion_output', '展開式')
+    return collect_questions(count, candidate, unique=settings['random_mode'] == '偽隨機',
+                             existing=existing, key=lambda pair: question_key(expansion_line(pair, output)))
 
 
-def generate_batch(settings):
+def generate_batch(settings, *, existing=()):
     mode = settings.get('generator_mode', 'main mode')
     if mode == 'expansion':
         output = settings.get('expansion_output', '展開式')
         if output not in ('展開式', '原式', '原式＝展開式'):
             raise ValueError('未知的展開輸出模式')
-        return ['$$' + (b if output == '展開式' else a if output == '原式' else a + '=' + b) + '$$'
-                for a, b in generate_expansion(settings)]
+        return [expansion_line(pair, output) for pair in generate_expansion(settings, existing=existing)]
     if mode != 'main mode':
         raise ValueError('未知的生成模式')
     mapping = compile_table(table_rows(settings), settings)
@@ -637,7 +682,8 @@ def generate_batch(settings):
                                 float(settings['probability']),
                                 rng=make_rng(settings['random_mode'], settings['seed']),
                                 balanced_targets=parse_targets(settings['balanced_targets'])
-                                if settings['random_mode'] == '偽隨機' else (), symbol_domains=mapping)
+                                if settings['random_mode'] == '偽隨機' else (), symbol_domains=mapping,
+                                unique=settings['random_mode'] == '偽隨機', existing=existing)
     return [line for line in result.splitlines() if line.strip()]
 
 
@@ -677,7 +723,7 @@ def regenerate_recipe(recipe):
     questions, sources = [], []
     for batch in recipe:
         snapshot = dict(DEFAULT_SETTINGS, **batch)
-        generated = generate_batch(snapshot)
+        generated = generate_batch(snapshot, existing=questions)
         questions.extend(generated)
         sources.extend([snapshot] * len(generated))
     return questions, sources
@@ -702,7 +748,7 @@ def question_generator(initial_mode=None):
     count, domain, algebra, pool, template, probability, random_mode, seed, balanced_targets = (
         variables[key] for key in ('count','domain','algebra','pool','template','probability','random_mode','seed','balanced_targets')
     )
-    fields = [('新增題數', count), ('式子模板（s 隨機 + 或 -）', template),
+    fields = [('新增題數', count), ('式子模板（支援 =；s 隨機 + 或 -）', template),
               ('標準化概率 [0,1]', probability)]
     for i, (label, var) in enumerate(fields):
         ttk.Label(frame, text=label).grid(row=i, column=0, sticky='w', pady=4)
@@ -1141,7 +1187,7 @@ def question_generator(initial_mode=None):
     def generate():
         try:
             snapshot = {key: var.get() for key, var in variables.items()}
-            result = generate_batch(snapshot)
+            result = generate_batch(snapshot, existing=questions)
             questions.extend(result)
             sources.extend([snapshot] * len(result))
             refresh_questions()

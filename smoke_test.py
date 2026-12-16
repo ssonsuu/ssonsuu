@@ -134,3 +134,25 @@ with TemporaryDirectory() as tmp:
     q.save_presets({'old':[legacy]},path)
     assert q.regenerate_recipe(q.load_question_presets(path)['old'])[0]==q.generate_batch(main)
 print('Domain, weights, weighted sampling and legacy recipe tests passed.')
+
+# Equation input: same parser and fixed draw across every side.
+rows_eq = {'*':['number','{2,3}'],'c':['fixed_number','{2,3,4}'],'x':['algebra','x']}
+config = dict(q.DEFAULT_SETTINGS, count='32', seed='42', probability='1', symbol_table=json.dumps(rows_eq), template='(x+c)^2=c^2+2cx+x^2')
+mp = q.compile_table(rows_eq)
+for _ in range(100):
+    node = q.Parser(config['template'], [2,3], rng=rng, symbol_domains=mp).parse()
+    assert node.kind == 'eq'
+    assert sp.expand(q.to_sympy(node.left)-q.to_sympy(node.right)) == 0
+assert all(line.count('=')==1 for line in q.generate_batch(config))
+for output in ('原式','展開式','原式＝展開式'):
+    cfg = dict(config,generator_mode='expansion',expansion_output=output)
+    pairs = q.generate_expansion(cfg)
+    assert all(b.split('=')[0]==b.split('=')[1] for a,b in pairs)
+    assert q.generate_batch(cfg)==q.generate_batch(cfg)
+    assert all(line.count('=')==(2 if output=='原式＝展開式' else 1) for line in q.generate_batch(cfg))
+assert q.normalize_expression(q.Parser('1=2=3',[1]).parse(),1)=='1=2=3'
+for bad in ('=1','1=','1==2','(1=2)','1+=2'):
+    try: q.Parser(bad,[1]).parse()
+    except ValueError: pass
+    else: raise AssertionError(bad)
+print('Equation input tests passed.')
