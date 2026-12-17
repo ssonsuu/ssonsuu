@@ -111,7 +111,7 @@ assert probabilities([0,2],dict(type='divisor',zero_weight=0)) == (0.,1.)
 try: probabilities([Fraction(1,2)],dict(type='prime_factor'))
 except ValueError: pass
 else: raise AssertionError('fraction must be rejected by number theoretic weight')
-weighted = dict(q.DEFAULT_SETTINGS, count='60', seed='42', random_mode='偽隨機', template='c+c+a',symbol_table=json.dumps({'*':['number','{2,4,6}','divisor'],'c':['fixed_number','small','custom_weight']}),domain_library=json.dumps({'small':'[2,6] & {2,4,6}'}),distribution_library=json.dumps({'custom_weight':{'type':'divisor','p':1}}))
+weighted = dict(q.DEFAULT_SETTINGS, count='7', seed='42', random_mode='偽隨機', template='c+c+a',symbol_table=json.dumps({'*':['number','{2,4,6}','divisor'],'c':['fixed_number','small','custom_weight']}),domain_library=json.dumps({'small':'[2,6] & {2,4,6}'}),distribution_library=json.dumps({'custom_weight':{'type':'divisor','p':1}}))
 mp=q.compile_table(q.table_rows(weighted),weighted)
 assert mp['c'][1] == (2,4,6)
 assert mp['*'][1].probabilities == mp['c'][1].probabilities
@@ -123,7 +123,7 @@ assert all(abs(counts[v]/18000-p)<.015 for v,p in zip(mp['c'][1],mp['c'][1].prob
 for mode in ('main mode','expansion'):
     config=dict(weighted,generator_mode=mode)
     assert q.generate_batch(config)==q.generate_batch(config)
-    assert len(q.generate_batch(config))==60
+    assert len(q.generate_batch(config))==7
 with TemporaryDirectory() as tmp:
     path=Path(tmp)/'test.json'
     q.save_presets({'weighted':weighted},path)
@@ -156,3 +156,29 @@ for bad in ('=1','1=','1==2','(1=2)','1+=2'):
     except ValueError: pass
     else: raise AssertionError(bad)
 print('Equation input tests passed.')
+
+# Unique displayed questions, including across batches and modes.
+unique = dict(q.DEFAULT_SETTINGS, count='3', random_mode='偽隨機', seed='42',
+              probability='1', template='a', symbol_table=json.dumps({'*':['number','[1,6]']}))
+a = q.generate_batch(unique)
+b = q.generate_batch(unique, existing=a)
+assert len({q.question_key(x) for x in a+b}) == 6
+assert a == q.generate_batch(unique)
+assert q.regenerate_recipe([unique, unique])[0] == a+b
+for cfg, existing in [(unique,a+b), (dict(unique,count='7'),[])]:
+    try: q.generate_batch(cfg, existing=existing)
+    except ValueError as exc: assert '不同題目' in str(exc)
+    else: raise AssertionError('expected bounded failure')
+for output in ('原式','展開式','原式＝展開式'):
+    cfg = dict(unique,generator_mode='expansion',expansion_output=output,template='(x+a)^2')
+    first = q.generate_batch(cfg)
+    second = q.generate_batch(cfg,existing=first)
+    assert len({q.question_key(x) for x in first+second}) == 6
+cross = q.generate_batch(dict(unique,generator_mode='expansion'),existing=a)
+assert len({q.question_key(x) for x in a+cross})==6
+# Distinct inputs can collapse to the same expanded result.
+try: q.generate_batch(dict(unique,generator_mode='expansion',template='0*a',count='2'))
+except ValueError as exc: assert '不同題目' in str(exc)
+else: raise AssertionError('expanded duplicate accepted')
+assert len(q.generate_batch(dict(unique,random_mode='真隨機',template='1',count='20'))) == 20
+print('Unique questions, cross-batch/mode, exhaustion and unchanged independent mode passed.')

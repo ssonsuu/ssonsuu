@@ -33,3 +33,10 @@ release/
 
 .venv.backup-*/
 *.exe
+
+# Update runtime data
+update_settings.json
+.mathgenerator.lock
+_update_backups/
+.update-stage-*/
+update-error.log

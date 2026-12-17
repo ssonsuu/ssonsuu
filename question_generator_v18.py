@@ -13,6 +13,9 @@ import os
 import sys
 from fractions import Fraction
 from dataclasses import dataclass
+from app_version import VERSION
+from update_core import user_data_dir, InstallLock
+from update_ui import attach_updates
 from number_domain import (parse_domain, probabilities, WeightedDomain, weighted_bag,
                            FUNCTIONS, DEFAULT_DISTRIBUTIONS)
 
@@ -423,9 +426,10 @@ def preview_pdf(text):
     return pdf
 
 
-# 設定記憶：與程式放在同一資料夾，不儲存隨機生成的題目。
+# 設定記憶：EXE 使用 AppData，開發模式沿用專案資料夾。
 BASE_DIR = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
-SETTINGS_PATH = BASE_DIR / 'question_generator_settings.json'
+DATA_DIR = user_data_dir(BASE_DIR, getattr(sys, 'frozen', False))
+SETTINGS_PATH = DATA_DIR / 'question_generator_settings.json'
 DEFAULT_SETTINGS = {
     'count': '20',
     'domain': '非零整數 [-5,5]',
@@ -495,7 +499,7 @@ def compile_table(rows, settings=None):
     result = {}
     for symbol, row in rows.items():
         kind, spec = row[:2]
-        dist = row[2] if len(row)>2 else 'uniform'
+        dist = row[2] if len(row)>2 else 'uniform' 
         if symbol != '*' and (len(symbol) != 1 or symbol not in string.ascii_letters or symbol == 's'):
             raise ValueError('佔位符必須是單一英文字母，s 為保留符號')
         if kind == 'number' or (kind == 'fixed_number' and symbol != '*'):
@@ -731,7 +735,7 @@ def regenerate_recipe(recipe):
 
 def question_generator(initial_mode=None):
     root = tk.Tk()
-    root.title('數學題目生成器')
+    root.title(f'數學題目生成器  v{VERSION}')
     root.geometry('1000x820')
     frame = ttk.Frame(root, padding=12)
     frame.pack(fill='x')
@@ -1232,7 +1236,26 @@ def question_generator(initial_mode=None):
     ttk.Label(root, textvariable=status).pack(anchor='w', padx=12, pady=(8,0))
     output_frame.pack(fill='both', expand=True, padx=12, pady=10)
     output.bind('<Delete>', lambda event: delete_questions())
+    def before_update():
+        if questions and not messagebox.askyesno('題目尚未儲存', '更新會關閉程式，尚未輸出的題目將消失，確定繼續？', parent=root):
+            return False
+        return remember()
+    update_status = attach_updates(root, BASE_DIR, DATA_DIR, before_update)
+    ttk.Label(root, textvariable=update_status).pack(anchor='w', padx=12)
     root.mainloop()
 
 if __name__ == '__main__':
-    question_generator()
+    if len(sys.argv) == 3 and sys.argv[1] == '--update-probe':
+        sys.exit(0 if sys.argv[2] == VERSION else 1)
+    lock = None
+    if getattr(sys, 'frozen', False) and os.name == 'nt':
+        try:
+            lock = InstallLock(BASE_DIR).acquire()
+        except OSError:
+            error_root = tk.Tk(); error_root.withdraw()
+            messagebox.showerror('無法啟動', '程式已執行、正在更新，或安裝資料夾不可寫入。', parent=error_root)
+            error_root.destroy(); sys.exit(1)
+    try:
+        question_generator()
+    finally:
+        if lock: lock.close()
