@@ -1,0 +1,72 @@
+{
+    "一次方程 加法 lv1 lv2": [
+        {
+            "context": "注意: 每寫完一行算式就要檢查一次 , 尤其是正負",
+            "count": "4",
+            "domain": "非零整數 [-5,5]",
+            "algebra": "x",
+            "pool": "x",
+            "template": "xsa=a",
+            "probability": "0.8",
+            "random_mode": "偽隨機",
+            "seed": "",
+            "balanced_targets": "",
+            "symbol_table": "",
+            "generator_mode": "main mode",
+            "expansion_output": "展開式",
+            "domain_library": "{}",
+            "distribution_library": "{}"
+        },
+        {
+            "context": "注意: 每寫完一行算式就要檢查一次 , 尤其是正負",
+            "count": "4",
+            "domain": "非零整數 [-5,5]",
+            "algebra": "x",
+            "pool": "x",
+            "template": "xsb=b",
+            "probability": "0.8",
+            "random_mode": "偽隨機",
+            "seed": "",
+            "balanced_targets": "",
+            "symbol_table": "{\"*\": [\"number\", \"非零整數 [-5,5]\"], \"x\": [\"algebra\", \"x\"], \"b\": [\"number\", \"整數與簡單分數\", \"uniform\"]}",
+            "generator_mode": "main mode",
+            "expansion_output": "展開式",
+            "domain_library": "{}",
+            "distribution_library": "{}"
+        },
+        {
+            "context": "注意: 每寫完一行算式就要檢查一次 , 尤其是正負",
+            "count": "4",
+            "domain": "非零整數 [-5,5]",
+            "algebra": "x",
+            "pool": "x",
+            "template": "axsa=axsa",
+            "probability": "1",
+            "random_mode": "偽隨機",
+            "seed": "",
+            "balanced_targets": "",
+            "symbol_table": "{\"*\": [\"number\", \"非零整數 [-5,5]\"], \"x\": [\"algebra\", \"x\"], \"b\": [\"number\", \"整數與簡單分數\", \"uniform\"]}",
+            "generator_mode": "main mode",
+            "expansion_output": "展開式",
+            "domain_library": "{}",
+            "distribution_library": "{}"
+        },
+        {
+            "context": "注意: 每寫完一行算式就要檢查一次 , 尤其是正負",
+            "count": "4",
+            "domain": "非零整數 [-5,5]",
+            "algebra": "x",
+            "pool": "x",
+            "template": "bxsb=bxsb",
+            "probability": "1",
+            "random_mode": "偽隨機",
+            "seed": "",
+            "balanced_targets": "",
+            "symbol_table": "{\"*\": [\"number\", \"非零整數 [-5,5]\"], \"x\": [\"algebra\", \"x\"], \"b\": [\"number\", \"整數與簡單分數\", \"uniform\"]}",
+            "generator_mode": "main mode",
+            "expansion_output": "展開式",
+            "domain_library": "{}",
+            "distribution_library": "{}"
+        }
+    ]
+}

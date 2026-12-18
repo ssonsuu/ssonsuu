@@ -1,6 +1,6 @@
 # MathGenerator
 
-版本 0.1.0 整合式題庫生成器：同一視窗切換 main mode / expansion。
+版本 0.1.1 整合式題庫生成器：同一視窗切換 main mode / expansion。
 
 ## Windows 開發
 - 已安裝 Python 3.10+（含 tkinter）；setup 不會下載 Python。
@@ -15,10 +15,10 @@
 1. 在 Windows 執行 `setup.cmd`（第一次需要建立環境）。
 2. 執行 `build.cmd`，測試生成器與更新模組後打包 MathGenerator.exe 和 Updater.exe。
 3. `dist/` 是可執行發行版；`release/` 會生成兩個檔案：
-   - `MathGenerator-0.1.0-windows.zip`
-   - `MathGenerator-0.1.0-windows.zip.sha256`
-4. 到 https://github.com/ssonsuu/ssonsuu/releases/new ，選擇或建立標籤 `v0.1.0`，填入版本說明，將上述兩個檔案都上傳為 Release assets，發布正式版本，不勾選 prerelease。
-5. 下一次更新先修改 `app_version.py` 中的 VERSION（例如 0.1.1），提交原始碼，重跑 build.cmd，再以相同版本的 `v0.1.1` 標籤發布新的兩個資產。不要只上傳 GitHub 自動產生的 Source code ZIP。
+   - `MathGenerator-0.1.1-windows.zip`
+   - `MathGenerator-0.1.1-windows.zip.sha256`
+4. 到 https://github.com/ssonsuu/ssonsuu/releases/new ，選擇或建立標籤 `v0.1.1`，填入版本說明，將上述兩個檔案都上傳為 Release assets，發布正式版本，不勾選 prerelease。
+5. 下一次更新先修改 `app_version.py` 中的 VERSION（例如 0.1.2），提交原始碼，重跑 build.cmd，再以相同版本的 `v0.1.2` 標籤發布新的兩個資產。不要只上傳 GitHub 自動產生的 Source code ZIP。
 
 版本號由 app_version.py 統一控制，打包時自動產生 version.json 並產生 SHA-256。不要手動修改已發布的版本或 ZIP；若有修正應增加版本號。打包不再附帶專案內的私人 Preset JSON，避免公開或覆蓋使用者資料。前次 dist 保留在 build/stage-*/previous-dist。
 
@@ -67,3 +67,9 @@ Main mode 與 Expansion 支援最外層 `=`（例如 `ax+b=c`、`(x+c)^2=c^2+2cx
 ### 偽隨機整題去重
 
 偽隨機模式會比較最終輸出的 LaTeX（忽略外部排版包裝與空白），排除本批及目前題目區已存在的題目。Main mode、Expansion 三種輸出及出題 Preset 重建均適用。真隨機模式仍允許重複。刪除或清空題目後，相應題目可以再次生成。這不是代數等價判定，例如 `2+3` 與 `3+2` 仍視為不同題。若連續 1000 次抽樣都重複，整批取消並提示減少題數或擴大數字域；此限制不是對所有可能題目的窮舉證明。去重可能改變原始權重的實際分布，固定 Seed 在相同既有題目與設定下仍可重現。
+
+## Context（v0.1.1）
+- 主介面最上方新增單行 Context；預設空白、左對齊、12pt。PDF 第一頁兩欄上方顯示，第二頁起保持原版面。空白不佔高度。
+- PDF 預覽和輸出讀取目前 Context，複製 LaTeX 仍僅複製題目式子。一般 Preset 與被動記憶保存 Context；既有出題 Preset 仍可載入，Context 為整份題本的獨立欄位，出題 Preset 不自動套用它。
+- Context 為純文字，不執行 LaTeX 指令；較長文字自動換行，超過 2cm 高度或無法換行的文字過長時提示縮短，以保持 8+8 題及 4cm 題距。
+- ASCII 使用原本 pdfLaTeX；中文與非 ASCII 文字改用 XeLaTeX/fontspec。MiKTeX 通常已附 XeLaTeX；需 Windows 微軟正黑體、細明體或 Noto Sans CJK TC，並允許安裝缺少的 LaTeX 套件。

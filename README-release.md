@@ -8,3 +8,6 @@
 使用者資料：%APPDATA%\MathGenerator\。若原先 EXE 旁有設定與 Preset，第一次會複製不存在的資料檔，不覆蓋既有資料，也不移除舊檔。更新不會替換使用者 JSON。
 
 若更新中意外斷電，先關閉主程式與更新器，再從 _update_backups 最新適用備份取回原有的程式檔案；manifest.json 列出原本存在的檔名，非原有的新增檔可刪除。也可重新解壓舊版 ZIP 到新資料夾。個人設定仍在 AppData。
+
+## v0.1.1 Context
+第一頁兩欄上方可新增 Context，左對齊 12pt。中文需要 XeLaTeX/fontspec 及微軟正黑體、細明體或 Noto Sans CJK TC；空白保持原版面。

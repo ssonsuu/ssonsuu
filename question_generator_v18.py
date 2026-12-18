@@ -315,7 +315,22 @@ PDF_LAYOUT = {
 }
 
 
-def latex_document(text, layout=None):
+def context_latex(text):
+    """Plain-text header: never interpret input as TeX commands."""
+    replacements = {
+        '\\': r'\textbackslash{}', '{': r'\{', '}': r'\}', '$': r'\$',
+        '&': r'\&', '#': r'\#', '%': r'\%', '_': r'\_',
+        '^': r'\textasciicircum{}', '~': r'\textasciitilde{}',
+        '<': r'\textless{}', '>': r'\textgreater{}', '|': r'\textbar{}',
+    }
+    return ''.join(replacements.get(c, c) for c in ' '.join(text.split()))
+
+
+def context_needs_unicode(context):
+    return not context.strip().isascii() and bool(context.strip())
+
+
+def latex_document(text, layout=None, *, context=''):
     """每頁題數上限，左右欄依序排列；question_gap_cm 為題目起始位置間距。"""
     cfg = PDF_LAYOUT if layout is None else layout
     m = cfg['margin_cm']
@@ -344,18 +359,51 @@ def latex_document(text, layout=None):
     font = float(cfg['font_size'])
     if font <= 0:
         raise ValueError('字體大小必須大於零')
+    context = context.strip()
+    unicode_context = context_needs_unicode(context)
     preamble = [
         r'\documentclass[12pt]{article}',
         rf'\usepackage[{paper}{orientation},top={m["top"]}cm,bottom={m["bottom"]}cm,left={m["left"]}cm,right={m["right"]}cm]{{geometry}}',
         r'\usepackage{amsmath,amssymb}', r'\pagestyle{empty}',
         r'\setlength{\parindent}{0pt}', r'\setlength{\parskip}{0pt}',
         r'\newlength{\halfwidth}', r'\newlength{\rightwidth}',
+    ]
+    if unicode_context:
+        preamble.extend([
+            r'\usepackage{fontspec}',
+            r'\IfFontExistsTF{Noto Sans CJK TC}{\newfontfamily\contextfont{Noto Sans CJK TC}}{%',
+            r'\IfFontExistsTF{Microsoft JhengHei}{\newfontfamily\contextfont{Microsoft JhengHei}}{%',
+            r'\IfFontExistsTF{PMingLiU}{\newfontfamily\contextfont{PMingLiU}}{%',
+            r'\PackageError{MathGenerator}{Install a Traditional Chinese font (Microsoft JhengHei or Noto Sans CJK TC)}{}}}}',
+        ])
+    if context:
+        preamble.extend([r'\newsavebox{\worksheetcontext}', r'\newlength{\questionareaheight}'])
+    preamble.extend([
         r'\begin{document}',
         rf'\fontsize{{{font:g}}}{{{font*1.2:g}}}\selectfont',
         r'\setlength{\halfwidth}{.5\textwidth}',
         rf'\setlength{{\rightwidth}}{{\dimexpr\halfwidth-{offset:g}cm\relax}}',
-    ]
+    ])
     body = []
+    if context:
+        context_font = r'\contextfont\XeTeXlinebreaklocale "zh"\relax' if unicode_context else r'\normalfont'
+        for word in re.findall(r'[!-~]+', context):
+            if len(word) >= 40:
+                body.extend([
+                    r'\begingroup\fontsize{12}{14.4}\selectfont' + context_font,
+                    r'\sbox{\worksheetcontext}{' + context_latex(word) + '}',
+                    r'\ifdim\wd\worksheetcontext>\textwidth',
+                    r'\PackageError{MathGenerator}{Context has an unbreakable word wider than the page}{}',
+                    r'\fi\endgroup',
+                ])
+        body.extend([
+            r'\sbox{\worksheetcontext}{\parbox[t]{\textwidth}{%',
+            r'\raggedright\fontsize{12}{14.4}\selectfont' + context_font,
+            context_latex(context) + r'\par}}',
+            r'\ifdim\dimexpr\ht\worksheetcontext+\dp\worksheetcontext\relax>2cm',
+            r'\PackageError{MathGenerator}{Context is too long; please shorten it to fit within 2 cm}{}',
+            r'\fi',
+        ])
     per_col = (per_page + cols - 1) // cols
     align = {'left': r'\raggedright', 'center': r'\centering', 'right': r'\raggedleft'}[cfg['alignment']]
     for start in range(0, len(questions), per_page):
@@ -364,12 +412,20 @@ def latex_document(text, layout=None):
         page = questions[start:start+per_page]
         if cfg['title']:
             body.append(r'\noindent\textbf{' + cfg['title'] + r'}\par\medskip')
+        if context:
+            body.append(r'\setlength{\questionareaheight}{\textheight}')
+            if start == 0:
+                body.extend([
+                    r'\noindent\usebox{\worksheetcontext}\par\nointerlineskip\vspace{0.4cm}',
+                    r'\setlength{\questionareaheight}{\dimexpr\textheight-\ht\worksheetcontext-\dp\worksheetcontext-0.4cm\relax}',
+                ])
         # 分隔線使用零寬度盒，避免改變兩欄的水平座標。
         body.append(r'\noindent')
         for col in range(cols):
             if col:
                 if cfg['column_line']:
-                    body.append(r'\makebox[0pt][c]{\raisebox{0pt}[0pt][0pt]{\rule[-\textheight]{0.4pt}{\textheight}}}%')
+                    height = r'\questionareaheight' if context else r'\textheight'
+                    body.append(r'\makebox[0pt][c]{\raisebox{0pt}[0pt][0pt]{\rule[-' + height + r']{0.4pt}{' + height + r'}}}%')
                 body.append(rf'\hspace*{{{offset:g}cm}}%')
             width = r'\textwidth' if cols == 1 else (r'\halfwidth' if col == 0 else r'\rightwidth')
             body.extend([rf'\begin{{minipage}}[t]{{{width}}}', r'\vspace{0pt}', r'\offinterlineskip', align])
@@ -386,12 +442,13 @@ def latex_document(text, layout=None):
     return '\n'.join(preamble + body + [r'\end{document}', ''])
 
 
-def export_pdf(text, destination):
-    """以本機 pdflatex 編譯，成功後才寫入指定 PDF。"""
-    source = latex_document(text)
-    engine = shutil.which('pdflatex')
+def export_pdf(text, destination, *, context=''):
+    """ASCII Context 使用 pdfLaTeX，Unicode Context 使用 XeLaTeX。"""
+    source = latex_document(text, context=context)
+    engine_name = 'xelatex' if context_needs_unicode(context) else 'pdflatex'
+    engine = shutil.which(engine_name)
     if not engine:
-        raise RuntimeError('找不到 pdflatex。請安裝 MiKTeX 或 TeX Live，並確認 PATH。')
+        raise RuntimeError(f'找不到 {engine_name}。請安裝 MiKTeX 或 TeX Live，並確認 PATH。')
     destination = Path(destination).resolve()
     with tempfile.TemporaryDirectory(prefix='math_questions_') as tmp:
         work = Path(tmp)
@@ -405,17 +462,19 @@ def export_pdf(text, destination):
         )
         pdf = work / 'questions.pdf'
         if result.returncode or not pdf.is_file():
+            if 'Context is too long' in result.stdout or 'Context has an unbreakable word' in result.stdout:
+                raise ValueError('Context 過長，請縮短文字或加入空格，以維持每頁 16 題排版。')
             raise RuntimeError('LaTeX 編譯失敗：\n' + result.stdout[-3500:])
         shutil.copyfile(pdf, destination)
     return destination
 
 
-def preview_pdf(text):
+def preview_pdf(text, *, context=''):
     """編譯目前結果並以系統預設 PDF 閱讀器開啟，不重新抽樣。"""
     # 每次使用獨立檔案，避免 Windows PDF 閱讀器鎖定舊檔。
     folder = Path(tempfile.mkdtemp(prefix='math_preview_'))
     try:
-        pdf = export_pdf(text, folder / 'preview.pdf')
+        pdf = export_pdf(text, folder / 'preview.pdf', context=context)
         if os.name == 'nt':
             os.startfile(str(pdf))
         else:
@@ -431,6 +490,7 @@ BASE_DIR = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).r
 DATA_DIR = user_data_dir(BASE_DIR, getattr(sys, 'frozen', False))
 SETTINGS_PATH = DATA_DIR / 'question_generator_settings.json'
 DEFAULT_SETTINGS = {
+    'context': '',
     'count': '20',
     'domain': '非零整數 [-5,5]',
     'algebra': 'x',
@@ -716,8 +776,10 @@ def load_question_presets(path=None):
         if not isinstance(batches, list) or not batches:
             raise ValueError('出題 Preset 批次格式錯誤')
         for batch in batches:
-            if not isinstance(batch, dict) or any(not isinstance(batch.get(k), str) for k in DEFAULT_SETTINGS if k not in ('generator_mode', 'expansion_output', 'domain_library', 'distribution_library')):
+            if not isinstance(batch, dict) or any(not isinstance(batch.get(k), str) for k in DEFAULT_SETTINGS if k not in ('generator_mode', 'expansion_output', 'domain_library', 'distribution_library', 'context')):
                 raise ValueError('出題 Preset 參數格式錯誤')
+            if 'context' in batch and not isinstance(batch['context'], str):
+                raise ValueError('出題 Preset Context 格式錯誤')
             if int(batch['count']) <= 0:
                 raise ValueError('出題 Preset 題數錯誤')
     return data
@@ -752,6 +814,11 @@ def question_generator(initial_mode=None):
     count, domain, algebra, pool, template, probability, random_mode, seed, balanced_targets = (
         variables[key] for key in ('count','domain','algebra','pool','template','probability','random_mode','seed','balanced_targets')
     )
+    context_bar = ttk.Frame(root, padding=(12, 8, 12, 0))
+    context_bar.pack(fill='x', before=frame)
+    ttk.Label(context_bar, text='Context').pack(side='left', padx=(0, 8))
+    ttk.Entry(context_bar, textvariable=variables['context'], justify='left',
+              font=('TkDefaultFont', 12)).pack(side='left', fill='x', expand=True)
     fields = [('新增題數', count), ('式子模板（支援 =；s 隨機 + 或 -）', template),
               ('標準化概率 [0,1]', probability)]
     for i, (label, var) in enumerate(fields):
@@ -1213,7 +1280,7 @@ def question_generator(initial_mode=None):
         if not path:
             return
         try:
-            export_pdf(text, path)
+            export_pdf(text, path, context=variables['context'].get())
             messagebox.showinfo('完成', f'PDF 已儲存：\n{path}')
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             messagebox.showerror('PDF 輸出錯誤', str(e))
@@ -1223,7 +1290,7 @@ def question_generator(initial_mode=None):
             messagebox.showwarning('提示', '請先生成題目')
             return
         try:
-            preview_pdf(text)
+            preview_pdf(text, context=variables['context'].get())
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             messagebox.showerror('PDF 預覽錯誤', str(e))
     ttk.Button(buttons, text='預覽結果', command=preview).pack(side='left', padx=4)

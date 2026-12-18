@@ -182,3 +182,38 @@ except ValueError as exc: assert '不同題目' in str(exc)
 else: raise AssertionError('expanded duplicate accepted')
 assert len(q.generate_batch(dict(unique,random_mode='真隨機',template='1',count='20'))) == 20
 print('Unique questions, cross-batch/mode, exhaustion and unchanged independent mode passed.')
+
+# Worksheet context: text header, layout, escaping, and backwards compatibility.
+with TemporaryDirectory() as tmp:
+    path = Path(tmp) / 'settings.json'
+    old = {k:v for k,v in q.DEFAULT_SETTINGS.items() if k!='context'}
+    path.write_text(json.dumps(old), encoding='utf-8')
+    assert q.load_settings(path)['context']==''
+    ctx = '一、化簡下列各式。'
+    q.save_settings(dict(old, context=ctx),path)
+    assert q.load_settings(path)['context']==ctx
+    q.save_presets({'old':old,'new':dict(old,context=ctx)},path)
+    assert q.load_presets(path)['old']['context']==''
+    assert q.load_presets(path)['new']['context']==ctx
+    q.save_presets({'legacy':[old]},path)
+    assert q.load_question_presets(path)['legacy']==[old]
+    text='\n'.join(f'$$x+{n}$$' for n in range(1,33))
+    blank=q.latex_document(text)
+    assert blank==q.latex_document(text,context='  ')
+    assert r'\worksheetcontext' not in blank
+    english=q.latex_document(text,context=r'Calculate: & 100% #1 $5 {x} \input{bad}')
+    assert r'\fontsize{12}{14.4}\selectfont' in english
+    assert r'\textbackslash{}input\{bad\}' in english
+    assert r'\& 100\% \#1 \$5 \{x\}' in english
+    assert english.count(r'\usebox{\worksheetcontext}')==1
+    assert english.count(r'\newpage')==1
+    chinese=q.latex_document(text,context=ctx)
+    assert ctx in chinese and r'\usepackage{fontspec}' in chinese
+    assert q.context_needs_unicode(ctx) and not q.context_needs_unicode('Calculate')
+    from unittest.mock import patch
+    with patch.object(q.shutil,'which',return_value=None) as which:
+        try: q.export_pdf(text,path,context=ctx)
+        except RuntimeError as exc: assert 'xelatex' in str(exc)
+        else: raise AssertionError('expected missing engine')
+        which.assert_called_once_with('xelatex')
+print('Context memory, preset compatibility, LaTeX safety, layout and engine selection passed.')
