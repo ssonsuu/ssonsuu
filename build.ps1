@@ -7,7 +7,7 @@ try {
     if (-not $info -or -not $info.is_venv) { throw 'Run setup.cmd first to create the project environment.' }
     Invoke-Checked $python @('-m','pip','install','-r','requirements.txt','-r','requirements-build.txt')
     Invoke-Checked $python @('-m','pip','check')
-    Invoke-Checked $python @('-m','py_compile','question_generator_v18.py','expansion_generator.py','number_domain.py','app_version.py','update_core.py','update_ui.py','updater.py','make_release.py','test_update.py')
+    Invoke-Checked $python @('-m','py_compile','question_generator_v18.py','expansion_generator.py','number_domain.py','mapping_expr.py','app_version.py','update_core.py','update_ui.py','updater.py','make_release.py','test_update.py')
     Invoke-Checked $python @('smoke_test.py')
     Invoke-Checked $python @('test_update.py')
     $stage = Join-Path $PSScriptRoot ('build\stage-' + [guid]::NewGuid().ToString('N'))

@@ -1,5 +1,6 @@
 import random
 import sympy as sp
+from sympy.polys.polyerrors import PolynomialError
 import json
 import re
 import string
@@ -14,6 +15,7 @@ import sys
 from fractions import Fraction
 from dataclasses import dataclass
 from app_version import VERSION
+from mapping_expr import compile_mapping, validate_mappings
 from update_core import user_data_dir, InstallLock
 from update_ui import attach_updates
 from number_domain import (parse_domain, probabilities, WeightedDomain, weighted_bag,
@@ -144,6 +146,21 @@ class Parser:
             n = Node('power', None, n, self.unary())
         return n
 
+    def resolve_fixed(self, symbol):
+        if symbol not in self.fixed_values:
+            kind, spec = self.symbol_domains[symbol]
+            if kind == 'fixed_number':
+                value = self.sampler.choice(symbol, spec)
+            elif kind == 'mapped':
+                try:
+                    value = spec.evaluate(self.resolve_fixed)
+                except ValueError as e:
+                    raise ValueError(f'固定映射 {symbol}：{e}') from e
+            else:
+                raise ValueError(f'{symbol} 不是固定數字或固定映射')
+            self.fixed_values[symbol] = Fraction(value)
+        return self.fixed_values[symbol]
+
     def atom(self):
         t = self.take()
         if t in ('(', '{'):
@@ -161,10 +178,8 @@ class Parser:
         if len(t) == 1 and t in string.ascii_letters:
             if t in self.symbol_domains:
                 kind, values = self.symbol_domains[t]
-                if kind == "fixed_number":
-                    if t not in self.fixed_values:
-                        self.fixed_values[t] = self.sampler.choice(t, values)
-                    return Node("num", Fraction(self.fixed_values[t]))
+                if kind in ("fixed_number", "mapped"):
+                    return Node("num", self.resolve_fixed(t))
                 v = self.sampler.choice(t, values)
                 if kind == "number" or v == "1":
                     return Node("num", Fraction(v))
@@ -199,7 +214,7 @@ def normalize_expression(node, probability=0.8, rng=random):
         if k == 'num': return number_latex(n.value)
         if k in ('var', 'alg'): return n.value
         if k == 'group': return '(' + render(n.left) + ')'
-        if k == 'brace': return '{' + render(n.left) + '}'
+        if k == 'brace': return '(' + render(n.left) + ')'  # visible grouping outside exponents
         if k == 'unary':
             s = render(n.left)
             if n.value == '+' and chance():
@@ -294,13 +309,16 @@ def collect_questions(count, candidate, *, unique=False, existing=(), key=questi
 
 def generate_questions(count, domain, template, probability=0.8,
                        algebra_placeholders='', algebra_domain=('x', 'x^2', 'x^{-1}', '1'), rng=random,
-                       balanced_targets=(), symbol_domains=None, *, unique=False, existing=()):
+                       balanced_targets=(), symbol_domains=None, *, unique=False, existing=(), with_nodes=False):
     if count <= 0 or not domain:
         raise ValueError('題數與數字定義域不得為空')
     def candidate():
         node = Parser(template, domain, algebra_placeholders, algebra_domain, rng, balanced_targets, symbol_domains).parse()
-        return r'$$\makebox[\linewidth][l]{$\displaystyle ' + normalize_expression(node, probability, rng) + '$}$$'
-    return '\n'.join(collect_questions(count, candidate, unique=unique, existing=existing))
+        question = r'$$\makebox[\linewidth][l]{$\displaystyle ' + normalize_expression(node, probability, rng) + '$}$$'
+        return question, node
+    records = collect_questions(count, candidate, unique=unique, existing=existing,
+                                key=lambda pair: question_key(pair[0]))
+    return records if with_nodes else '\n'.join(q for q, _ in records)
 
 
 
@@ -323,14 +341,39 @@ def context_latex(text):
         '^': r'\textasciicircum{}', '~': r'\textasciitilde{}',
         '<': r'\textless{}', '>': r'\textgreater{}', '|': r'\textbar{}',
     }
-    return ''.join(replacements.get(c, c) for c in ' '.join(text.split()))
+    # Preserve manually inserted spaces and tabs, including line indentation.
+    text = ''.join(' ' if c.isspace() and c != '\t' else c for c in text.expandtabs(4))
+    parts = re.split(r'( +)', text)
+    result = []
+    for i, part in enumerate(parts):
+        if part and part.isspace():
+            result.append(' ' if part == ' ' and i > 0 and i < len(parts)-1
+                          and parts[i-1] and parts[i+1] else r'\ ' * len(part))
+        else:
+            result.append(''.join(replacements.get(c, c) for c in part))
+    return ''.join(result)
+
+
+def context_lines(context, min_lines=0):
+    """Return physical lines; preserve intentional empty rows and never silently truncate."""
+    try:
+        minimum = int(min_lines)
+    except (TypeError, ValueError):
+        raise ValueError('Context 預留行數須介於 0 至 3') from None
+    if not 0 <= minimum <= 3:
+        raise ValueError('Context 預留行數須介於 0 至 3')
+    context = context.replace('\r\n', '\n').replace('\r', '\n')
+    lines = context.split('\n') if context.strip() or '\n' in context else []
+    if len(lines) > 3:
+        raise ValueError('Context 最多三行，請刪除多餘行。')
+    return lines + [''] * max(0, minimum-len(lines))
 
 
 def context_needs_unicode(context):
     return not context.strip().isascii() and bool(context.strip())
 
 
-def latex_document(text, layout=None, *, context=''):
+def latex_document(text, layout=None, *, context='', answers=None, context_min_lines=0):
     """每頁題數上限，左右欄依序排列；question_gap_cm 為題目起始位置間距。"""
     cfg = PDF_LAYOUT if layout is None else layout
     m = cfg['margin_cm']
@@ -354,12 +397,16 @@ def latex_document(text, layout=None, *, context=''):
         questions.append(expr)
     if not questions:
         raise ValueError('請先生成題目')
+    if answers is not None:
+        answers = list(answers)
+        if len(answers) != len(questions) or any(not isinstance(a, str) or not a.strip() for a in answers):
+            raise ValueError('答案數量必須與題目數量一致，請重新生成題目。')
     paper = cfg['paper'].lower() + 'paper'
     orientation = ',landscape' if cfg['direction'] == 'landscape' else ''
     font = float(cfg['font_size'])
     if font <= 0:
         raise ValueError('字體大小必須大於零')
-    context = context.strip()
+    lines = context_lines(context, context_min_lines)
     unicode_context = context_needs_unicode(context)
     preamble = [
         r'\documentclass[12pt]{article}',
@@ -376,8 +423,10 @@ def latex_document(text, layout=None, *, context=''):
             r'\IfFontExistsTF{PMingLiU}{\newfontfamily\contextfont{PMingLiU}}{%',
             r'\PackageError{MathGenerator}{Install a Traditional Chinese font (Microsoft JhengHei or Noto Sans CJK TC)}{}}}}',
         ])
-    if context:
-        preamble.extend([r'\newsavebox{\worksheetcontext}', r'\newlength{\questionareaheight}'])
+    if answers is not None:
+        preamble.extend([r'\usepackage{graphicx}', r'\newsavebox{\answerrow}'])
+    if lines:
+        preamble.extend([r'\newsavebox{\worksheetcontext}', r'\newsavebox{\contextrow}', r'\newlength{\questionareaheight}'])
     preamble.extend([
         r'\begin{document}',
         rf'\fontsize{{{font:g}}}{{{font*1.2:g}}}\selectfont',
@@ -385,66 +434,90 @@ def latex_document(text, layout=None, *, context=''):
         rf'\setlength{{\rightwidth}}{{\dimexpr\halfwidth-{offset:g}cm\relax}}',
     ])
     body = []
-    if context:
-        context_font = r'\contextfont\XeTeXlinebreaklocale "zh"\relax' if unicode_context else r'\normalfont'
-        for word in re.findall(r'[!-~]+', context):
-            if len(word) >= 40:
-                body.extend([
-                    r'\begingroup\fontsize{12}{14.4}\selectfont' + context_font,
-                    r'\sbox{\worksheetcontext}{' + context_latex(word) + '}',
-                    r'\ifdim\wd\worksheetcontext>\textwidth',
-                    r'\PackageError{MathGenerator}{Context has an unbreakable word wider than the page}{}',
-                    r'\fi\endgroup',
-                ])
+    if lines:
+        context_font = r'\contextfont' if unicode_context else r'\normalfont'
         body.extend([
             r'\sbox{\worksheetcontext}{\parbox[t]{\textwidth}{%',
             r'\raggedright\fontsize{12}{14.4}\selectfont' + context_font,
-            context_latex(context) + r'\par}}',
+            r'\offinterlineskip',
+        ])
+        for line in lines:
+            body.extend([
+                r'\sbox{\contextrow}{\strut '+context_latex(line)+'}',
+                r'\ifdim\wd\contextrow>\textwidth',
+                r'\PackageError{MathGenerator}{Context line is wider than the page}{}',
+                r'\fi',
+                r'\noindent\usebox{\contextrow}\par',
+            ])
+        body.extend([
+            r'}}',
             r'\ifdim\dimexpr\ht\worksheetcontext+\dp\worksheetcontext\relax>2cm',
             r'\PackageError{MathGenerator}{Context is too long; please shorten it to fit within 2 cm}{}',
             r'\fi',
         ])
     per_col = (per_page + cols - 1) // cols
     align = {'left': r'\raggedright', 'center': r'\centering', 'right': r'\raggedleft'}[cfg['alignment']]
-    for start in range(0, len(questions), per_page):
-        if start:
-            body.append(r'\newpage')
-        page = questions[start:start+per_page]
+    def append_page(start, page, is_answer=False):
         if cfg['title']:
-            body.append(r'\noindent\textbf{' + cfg['title'] + r'}\par\medskip')
-        if context:
+            title=r'\textbf{' + cfg['title'] + '}'
+            if is_answer: title=r'\phantom{'+title+'}'
+            body.append(r'\noindent'+title+r'\par\medskip')
+        if lines:
             body.append(r'\setlength{\questionareaheight}{\textheight}')
             if start == 0:
+                header=r'\usebox{\worksheetcontext}'
+                if is_answer:
+                    # Reserve exactly the same header height; no question text on back.
+                    header=r'\phantom{'+header+'}'
                 body.extend([
-                    r'\noindent\usebox{\worksheetcontext}\par\nointerlineskip\vspace{0.4cm}',
+                    r'\noindent'+header+r'\par\nointerlineskip\vspace{0.4cm}',
                     r'\setlength{\questionareaheight}{\dimexpr\textheight-\ht\worksheetcontext-\dp\worksheetcontext-0.4cm\relax}',
                 ])
-        # 分隔線使用零寬度盒，避免改變兩欄的水平座標。
         body.append(r'\noindent')
         for col in range(cols):
             if col:
                 if cfg['column_line']:
-                    height = r'\questionareaheight' if context else r'\textheight'
+                    height = r'\questionareaheight' if lines else r'\textheight'
                     body.append(r'\makebox[0pt][c]{\raisebox{0pt}[0pt][0pt]{\rule[-' + height + r']{0.4pt}{' + height + r'}}}%')
                 body.append(rf'\hspace*{{{offset:g}cm}}%')
             width = r'\textwidth' if cols == 1 else (r'\halfwidth' if col == 0 else r'\rightwidth')
             body.extend([rf'\begin{{minipage}}[t]{{{width}}}', r'\vspace{0pt}', r'\offinterlineskip', align])
-            items = page[col*per_col:(col+1)*per_col]
+            # Both faces use the same reading order: left column, then right.
+            source_col = col
+            items = page[source_col*per_col:(source_col+1)*per_col]
+            if not items:
+                # An empty TeX minipage may collapse to zero width. Reserve
+                # the full column, notably on a partial answer back.
+                body.append(r'\noindent\makebox[\linewidth][l]{}\par')
             for i, expr in enumerate(items):
-                label = f'{start+col*per_col+i+1}. ' if cfg['question_number'] else ''
-                row = r'\noindent ' + label + r'$\displaystyle ' + expr + r'$\par'
+                number=(0 if is_answer else start)+source_col*per_col+i+1
+                label = f'{number}. ' if cfg['question_number'] or is_answer else ''
+                if is_answer:
+                    row=(r'\sbox{\answerrow}{'+label+r'$\displaystyle\underline{'+expr+r'}$}'
+                         r'\noindent\ifdim\wd\answerrow>\linewidth'
+                         r'\resizebox{\linewidth}{!}{\usebox{\answerrow}}'
+                         r'\else\usebox{\answerrow}\fi\par')
+                else:
+                    row = r'\noindent ' + label + r'$\displaystyle ' + expr + r'$\par'
                 if i != len(items)-1 and gap > 0:
                     body.extend([rf'\vbox to {gap:g}cm{{%', r'\vskip0pt', row, r'\vfil}'])
                 else:
                     body.extend([r'\vbox{', r'\vskip0pt', row, r'}'])
             body.append(r'\end{minipage}%')
         body.append(r'\par')
+    for start in range(0, len(questions), per_page):
+        if start:
+            body.append(r'\newpage')
+        append_page(start, questions[start:start+per_page])
+        if answers is not None:
+            body.append(r'\newpage')
+            append_page(start, answers[start:start+per_page], is_answer=True)
     return '\n'.join(preamble + body + [r'\end{document}', ''])
 
 
-def export_pdf(text, destination, *, context=''):
+def export_pdf(text, destination, *, context='', answers=None, context_min_lines=0):
     """ASCII Context 使用 pdfLaTeX，Unicode Context 使用 XeLaTeX。"""
-    source = latex_document(text, context=context)
+    source = latex_document(text, context=context, answers=answers, context_min_lines=context_min_lines)
     engine_name = 'xelatex' if context_needs_unicode(context) else 'pdflatex'
     engine = shutil.which(engine_name)
     if not engine:
@@ -462,19 +535,19 @@ def export_pdf(text, destination, *, context=''):
         )
         pdf = work / 'questions.pdf'
         if result.returncode or not pdf.is_file():
-            if 'Context is too long' in result.stdout or 'Context has an unbreakable word' in result.stdout:
-                raise ValueError('Context 過長，請縮短文字或加入空格，以維持每頁 16 題排版。')
+            if 'Context is too long' in result.stdout or 'Context line is wider than the page' in result.stdout:
+                raise ValueError('Context 某一行過長，請縮短文字或手動換到下一行（最多三行）。')
             raise RuntimeError('LaTeX 編譯失敗：\n' + result.stdout[-3500:])
         shutil.copyfile(pdf, destination)
     return destination
 
 
-def preview_pdf(text, *, context=''):
+def preview_pdf(text, *, context='', answers=None, context_min_lines=0):
     """編譯目前結果並以系統預設 PDF 閱讀器開啟，不重新抽樣。"""
     # 每次使用獨立檔案，避免 Windows PDF 閱讀器鎖定舊檔。
     folder = Path(tempfile.mkdtemp(prefix='math_preview_'))
     try:
-        pdf = export_pdf(text, folder / 'preview.pdf', context=context)
+        pdf = export_pdf(text, folder / 'preview.pdf', context=context, answers=answers, context_min_lines=context_min_lines)
         if os.name == 'nt':
             os.startfile(str(pdf))
         else:
@@ -491,6 +564,8 @@ DATA_DIR = user_data_dir(BASE_DIR, getattr(sys, 'frozen', False))
 SETTINGS_PATH = DATA_DIR / 'question_generator_settings.json'
 DEFAULT_SETTINGS = {
     'context': '',
+    'context_min_lines': '0',
+    'answer_back': '1',
     'count': '20',
     'domain': '非零整數 [-5,5]',
     'algebra': 'x',
@@ -523,7 +598,7 @@ def table_rows(settings):
 
 
 CUSTOM_SINGLE = '自訂單一數字'
-KIND_LABELS = {'number': '數字', 'fixed_number': '固定數字（單題）', 'algebra': '代數'}
+KIND_LABELS = {'number': '數字', 'fixed_number': '固定數字（單題）', 'algebra': '代數', 'mapped': '固定映射'}
 LABEL_KINDS = {label: key for key, label in KIND_LABELS.items()}
 
 
@@ -562,6 +637,12 @@ def compile_table(rows, settings=None):
         dist = row[2] if len(row)>2 else 'uniform' 
         if symbol != '*' and (len(symbol) != 1 or symbol not in string.ascii_letters or symbol == 's'):
             raise ValueError('佔位符必須是單一英文字母，s 為保留符號')
+        if kind == 'mapped' and symbol != '*':
+            try:
+                result[symbol] = (kind, compile_mapping(spec))
+            except ValueError as e:
+                raise ValueError(f'固定映射 {symbol}：{e}') from e
+            continue
         if kind == 'number' or (kind == 'fixed_number' and symbol != '*'):
             values = domain_values(spec, domains)
             if dist not in distributions: raise ValueError('找不到 Distribution：'+dist)
@@ -578,6 +659,7 @@ def compile_table(rows, settings=None):
         result[symbol] = (kind, values if isinstance(values, WeightedDomain) else tuple(dict.fromkeys(values)))
     if '*' not in result:
         result['*'] = ('number', tuple(DOMAINS[DEFAULT_SETTINGS['domain']]))
+    validate_mappings(result)
     return result
 
 
@@ -698,12 +780,124 @@ def to_sympy(node):
     raise ValueError('不支援的運算')
 
 
+def answer_latex(node):
+    """Evaluate the actual sampled AST, without parsing rendered TeX or consuming RNG.
+    Keep original denominator restrictions even when SymPy cancels terms.
+    Equations in one unknown are solved over the reals; multi-variable
+    equations are reduced to equivalent relations instead of inventing a target.
+    """
+    symbols, exclusions, nonnegative = set(), [], []
+    def value(n):
+        k = n.kind
+        if k == 'num':
+            f = Fraction(n.value)
+            return sp.Rational(f.numerator, f.denominator)
+        if k in ('alg', 'var'):
+            m = re.fullmatch(r'([A-Za-z])(?:\^\{([-+]?\d+)\})?', n.value)
+            if not m:
+                raise ValueError('Unsupported algebra element')
+            x = sp.Symbol(m[1], real=True)
+            symbols.add(x)
+            exponent = int(m[2] or 1)
+            if abs(exponent) > 1000:
+                raise ValueError('Exponent too large')
+            if exponent <= 0:
+                exclusions.append(x)
+            return x ** exponent
+        if k in ('group', 'brace'):
+            return value(n.left)
+        if k == 'unary':
+            a = value(n.left)
+            return -a if n.value == '-' else a
+        a, b = value(n.left), value(n.right)
+        if k == 'power':
+            if a == 0 and b.is_nonpositive:
+                raise ZeroDivisionError
+            if b.is_nonpositive:
+                exclusions.append(a)
+            if b.is_Rational and b.q % 2 == 0:
+                if a.is_negative:
+                    raise ZeroDivisionError
+                nonnegative.append(a)
+            if b.is_Rational and (abs(b.p) > 1000 or b.q > 1000):
+                raise ValueError('Exponent too large')
+            if a.free_symbols and b.is_Integer and abs(b) > 30:
+                # Keep large symbolic powers compact instead of expanding them.
+                return sp.Pow(a, b, evaluate=False)
+            if a.is_negative and b.is_Rational and b.q % 2 == 1 and b.q != 1:
+                return sp.real_root(a,b.q)**b.p
+            return a ** b
+        if k == 'frac' or n.value in ('/', r'\div'):
+            if b == 0 or b.is_zero is True:
+                raise ZeroDivisionError
+            exclusions.append(b)
+            return a / b
+        if k == 'bin':
+            if n.value == '+': return a+b
+            if n.value == '-': return a-b
+            if n.value in ('implicit','*',r'\cdot',r'\times'): return a*b
+        raise ValueError('Unsupported operation')
+    def sides(n):
+        return sides(n.left) + sides(n.right) if n.kind == 'eq' else [value(n)]
+    def reduced(v):
+        if v.has(sp.zoo, sp.nan, sp.oo, -sp.oo):
+            raise ZeroDivisionError
+        # Avoid huge expansion of high-degree powers or symbolic exponents.
+        if any(p.exp.is_Integer and abs(p.exp)>30 and p.base.free_symbols
+               for p in v.atoms(sp.Pow)):
+            return v
+        return sp.cancel(v) if v.free_symbols and v.is_rational_function(*sorted(v.free_symbols, key=str)) else sp.expand(v)
+    def tex(v):
+        return sp.latex(v, order='lex')
+    try:
+        terms = sides(node)
+        if any(v.has(sp.zoo, sp.nan, sp.oo, -sp.oo) or v.is_real is False for v in terms):
+            raise ZeroDivisionError
+        variables = sorted(symbols, key=str)
+        restrictions = list(dict.fromkeys(v for v in exclusions if v.free_symbols))
+        root_restrictions = list(dict.fromkeys(v for v in nonnegative if v.free_symbols))
+        if node.kind == 'eq':
+            differences = [reduced(a-b) for a,b in zip(terms,terms[1:])]
+            if not variables:
+                return r'\text{True}' if all(v==0 for v in differences) else r'\text{False}'
+            if len(variables)==1:
+                x=variables[0]
+                domain=sp.S.Reals
+                for den in restrictions:
+                    domain=domain-sp.solveset(den,x,domain=sp.S.Reals)
+                for base in root_restrictions:
+                    domain=sp.Intersection(domain, sp.solve_univariate_inequality(base>=0,x,relational=False))
+                solutions=domain
+                for diff in differences:
+                    if diff==0: continue
+                    if not diff.has(x):
+                        solutions=sp.S.EmptySet
+                        break
+                    solutions=sp.Intersection(solutions, sp.solveset(diff,x,domain=sp.S.Reals))
+                if solutions == sp.S.EmptySet:
+                    return r'\varnothing'
+                if isinstance(solutions,sp.FiniteSet) and len(solutions)==1:
+                    return tex(x)+'='+tex(next(iter(solutions)))
+                return tex(x)+r'\in '+tex(solutions)
+            result='='.join(tex(reduced(v)) for v in terms)
+        else:
+            result=tex(reduced(terms[0]))
+        conditions=[tex(v)+r'\ne 0' for v in restrictions]+[tex(v)+r'\ge 0' for v in root_restrictions]
+        if conditions:
+            result+=r'\quad ('+r',\;'.join(conditions)+')'
+        return result
+    except ZeroDivisionError:
+        return r'\text{Undefined}'
+    except (ValueError, TypeError, NotImplementedError, OverflowError, RecursionError, PolynomialError):
+        return r'\text{Unable to evaluate}'
+
+
 def expansion_line(pair, output):
     a, b = pair
     return '$$' + (b if output == '展開式' else a if output == '原式' else a + (r'\quad\Longrightarrow\quad ' if '=' in a else '=') + b) + '$$'
 
 
-def generate_expansion(settings, *, existing=()):
+def generate_expansion(settings, *, existing=(), with_nodes=False):
     count = int(settings['count'])
     if not 1 <= count <= 10000:
         raise ValueError('題數須介於 1 與 10000')
@@ -725,18 +919,22 @@ def generate_expansion(settings, *, existing=()):
             return sp.latex(value, order='lex')
         expanded = expand_latex(node)
         original = normalize_expression(node, p, rng)
-        return original, expanded
+        return original, expanded, node
     output = settings.get('expansion_output', '展開式')
-    return collect_questions(count, candidate, unique=settings['random_mode'] == '偽隨機',
-                             existing=existing, key=lambda pair: question_key(expansion_line(pair, output)))
+    records = collect_questions(count, candidate, unique=settings['random_mode'] == '偽隨機',
+                             existing=existing, key=lambda pair: question_key(expansion_line(pair[:2], output)))
+    return records if with_nodes else [record[:2] for record in records]
 
 
-def generate_batch(settings, *, existing=()):
+def generate_batch(settings, *, existing=(), with_answers=False):
     mode = settings.get('generator_mode', 'main mode')
     if mode == 'expansion':
         output = settings.get('expansion_output', '展開式')
         if output not in ('展開式', '原式', '原式＝展開式'):
             raise ValueError('未知的展開輸出模式')
+        if with_answers:
+            return [(expansion_line((original, expanded), output), answer_latex(node))
+                    for original, expanded, node in generate_expansion(settings, existing=existing, with_nodes=True)]
         return [expansion_line(pair, output) for pair in generate_expansion(settings, existing=existing)]
     if mode != 'main mode':
         raise ValueError('未知的生成模式')
@@ -747,7 +945,10 @@ def generate_batch(settings, *, existing=()):
                                 rng=make_rng(settings['random_mode'], settings['seed']),
                                 balanced_targets=parse_targets(settings['balanced_targets'])
                                 if settings['random_mode'] == '偽隨機' else (), symbol_domains=mapping,
-                                unique=settings['random_mode'] == '偽隨機', existing=existing)
+                                unique=settings['random_mode'] == '偽隨機', existing=existing,
+                                with_nodes=with_answers)
+    if with_answers:
+        return [(question, answer_latex(node)) for question, node in result]
     return [line for line in result.splitlines() if line.strip()]
 
 
@@ -776,8 +977,12 @@ def load_question_presets(path=None):
         if not isinstance(batches, list) or not batches:
             raise ValueError('出題 Preset 批次格式錯誤')
         for batch in batches:
-            if not isinstance(batch, dict) or any(not isinstance(batch.get(k), str) for k in DEFAULT_SETTINGS if k not in ('generator_mode', 'expansion_output', 'domain_library', 'distribution_library', 'context')):
+            if not isinstance(batch, dict) or any(not isinstance(batch.get(k), str) for k in DEFAULT_SETTINGS if k not in ('generator_mode', 'expansion_output', 'domain_library', 'distribution_library', 'context', 'answer_back', 'context_min_lines')):
                 raise ValueError('出題 Preset 參數格式錯誤')
+            if 'context_min_lines' in batch and batch['context_min_lines'] not in ('0','1','2','3'):
+                raise ValueError('出題 Preset Context 預留行數錯誤')
+            if 'answer_back' in batch and batch['answer_back'] not in ('0','1'):
+                raise ValueError('出題 Preset 背面答案參數格式錯誤')
             if 'context' in batch and not isinstance(batch['context'], str):
                 raise ValueError('出題 Preset Context 格式錯誤')
             if int(batch['count']) <= 0:
@@ -785,26 +990,34 @@ def load_question_presets(path=None):
     return data
 
 
-def regenerate_recipe(recipe):
-    questions, sources = [], []
+def regenerate_recipe(recipe, *, with_answers=False):
+    questions, sources, answers = [], [], []
     for batch in recipe:
         snapshot = dict(DEFAULT_SETTINGS, **batch)
-        generated = generate_batch(snapshot, existing=questions)
-        questions.extend(generated)
+        generated = generate_batch(snapshot, existing=questions, with_answers=with_answers)
+        if with_answers:
+            questions.extend(question for question, _ in generated)
+            answers.extend(answer for _, answer in generated)
+        else:
+            questions.extend(generated)
         sources.extend([snapshot] * len(generated))
-    return questions, sources
+    return (questions, sources, answers) if with_answers else (questions, sources)
 
 
 def question_generator(initial_mode=None):
     root = tk.Tk()
     root.title(f'數學題目生成器  v{VERSION}')
-    root.geometry('1000x820')
+    root.geometry('1000x880')
     frame = ttk.Frame(root, padding=12)
     frame.pack(fill='x')
     frame.columnconfigure(1, weight=1)
     remembered = load_settings()
     if initial_mode is not None:
         remembered['generator_mode'] = initial_mode
+    if remembered['context_min_lines'] not in ('0','1','2','3'):
+        remembered['context_min_lines'] = '0'
+    if remembered['answer_back'] not in ('0', '1'):
+        remembered['answer_back'] = '1'
     if remembered['generator_mode'] not in ('main mode', 'expansion'):
         remembered['generator_mode'] = 'main mode'
     if remembered['expansion_output'] not in ('展開式', '原式', '原式＝展開式'):
@@ -816,9 +1029,44 @@ def question_generator(initial_mode=None):
     )
     context_bar = ttk.Frame(root, padding=(12, 8, 12, 0))
     context_bar.pack(fill='x', before=frame)
-    ttk.Label(context_bar, text='Context').pack(side='left', padx=(0, 8))
-    ttk.Entry(context_bar, textvariable=variables['context'], justify='left',
-              font=('TkDefaultFont', 12)).pack(side='left', fill='x', expand=True)
+    context_bar.columnconfigure(1, weight=1)
+    ttk.Label(context_bar, text='Context').grid(row=0, column=0, sticky='nw', padx=(0,8))
+    context_text = tk.Text(context_bar, height=3, wrap='none', font=('TkDefaultFont', 12),
+                           undo=True, relief='solid', borderwidth=1)
+    context_text.grid(row=0, column=1, sticky='ew')
+    context_text.insert('1.0', variables['context'].get())
+    context_text.edit_modified(False)
+    context_scroll = ttk.Scrollbar(context_bar, orient='horizontal', command=context_text.xview)
+    context_scroll.grid(row=1, column=1, sticky='ew')
+    context_text.configure(xscrollcommand=context_scroll.set)
+    context_controls = ttk.Frame(context_bar)
+    context_controls.grid(row=2, column=1, sticky='ew')
+    ttk.Label(context_controls, text='預留行數（0=自動）').pack(side='left')
+    ttk.Combobox(context_controls, textvariable=variables['context_min_lines'],
+                 values=('0','1','2','3'), width=4, state='readonly').pack(side='left', padx=6)
+    context_status = tk.StringVar()
+    ttk.Label(context_controls, textvariable=context_status).pack(side='left', padx=8)
+    def context_line_status():
+        value = context_text.get('1.0','end-1c')
+        n = value.count('\n')+1 if value else 0
+        context_status.set(f'{n}/3 行' if n <= 3 else f'{n}/3 行：請刪除多餘行')
+    def text_to_context(event=None):
+        if context_text.edit_modified():
+            context_text.edit_modified(False)
+            value = context_text.get('1.0','end-1c')
+            if variables['context'].get() != value:
+                variables['context'].set(value)
+            context_line_status()
+    def context_to_text(*args):
+        value = variables['context'].get()
+        if context_text.get('1.0','end-1c') != value:
+            context_text.delete('1.0','end')
+            context_text.insert('1.0',value)
+            context_text.edit_modified(False)
+        context_line_status()
+    context_text.bind('<<Modified>>', text_to_context)
+    variables['context'].trace_add('write',context_to_text)
+    context_line_status()
     fields = [('新增題數', count), ('式子模板（支援 =；s 隨機 + 或 -）', template),
               ('標準化概率 [0,1]', probability)]
     for i, (label, var) in enumerate(fields):
@@ -841,8 +1089,8 @@ def question_generator(initial_mode=None):
     table_frame = ttk.LabelFrame(frame, text='佔位符管理（* 為未指定字母的預設數字集合）')
     table_frame.grid(row=3, column=0, columnspan=2, sticky='ew', pady=5)
     table_frame.columnconfigure(0, weight=1)
-    tree = ttk.Treeview(table_frame, columns=('symbol', 'kind', 'domain', 'distribution'), show='headings', height=4)
-    for col, label, width in [('symbol','佔位符',90),('kind','類型',100),('domain','抽樣集合',350),('distribution','Distribution',180)]:
+    tree = ttk.Treeview(table_frame, columns=('symbol', 'kind', 'domain', 'distribution', 'mapping'), show='headings', height=4)
+    for col, label, width in [('symbol','佔位符',65),('kind','類型',125),('domain','抽樣集合',245),('distribution','Distribution',130),('mapping','映射公式',155)]:
         tree.heading(col, text=label)
         tree.column(col, width=width)
     tree.grid(row=0, column=0, sticky='ew')
@@ -907,7 +1155,7 @@ def question_generator(initial_mode=None):
         try:
             for symbol, row in current_rows().items():
                 kind, spec = row[:2]
-                tree.insert('', 'end', iid=symbol, values=(symbol, KIND_LABELS.get(kind, kind), spec, (row[2] if len(row)>2 else 'uniform') if kind!='algebra' else '—'))
+                tree.insert('', 'end', iid=symbol, values=(symbol, KIND_LABELS.get(kind, kind), '—' if kind=='mapped' else spec, (row[2] if len(row)>2 else 'uniform') if kind not in ('algebra','mapped') else '—', spec if kind=='mapped' else '—'))
         except (ValueError, TypeError):
             pass
     def edit_row(edit=False):
@@ -922,7 +1170,8 @@ def question_generator(initial_mode=None):
         dialog.grab_set()
         sym = tk.StringVar(value=old or '')
         kind = tk.StringVar(value=KIND_LABELS[rows[old][0] if old else 'number'])
-        spec = tk.StringVar(value=rows[old][1] if old else domain.get())
+        spec = tk.StringVar(value=rows[old][1] if old and rows[old][0]!='mapped' else domain.get())
+        map_var = tk.StringVar(value=rows[old][1] if old and rows[old][0]=='mapped' else '')
         ttk.Label(dialog,text='佔位符').grid(row=0,column=0,padx=8,pady=5)
         ttk.Entry(dialog,textvariable=sym,state='readonly' if old == '*' else 'normal').grid(row=0,column=1,padx=8)
         ttk.Label(dialog,text='類型').grid(row=1,column=0,padx=8,pady=5)
@@ -940,8 +1189,13 @@ def question_generator(initial_mode=None):
         single_label.grid(row=3, column=0, padx=8, pady=5)
         single_entry.grid(row=3, column=1, padx=8)
 
+        ttk.Label(dialog,text='映射公式（例：2*a、a^2）').grid(row=5,column=0,padx=8,pady=5)
+        map_entry = ttk.Entry(dialog,textvariable=map_var,width=40)
+        map_entry.grid(row=5,column=1,padx=8)
+        ttk.Label(dialog,text='來源須先設為固定數字或固定映射。').grid(row=6,column=0,columnspan=2,padx=8)
+
         def update_single(*args):
-            if kind.get() != KIND_LABELS['algebra'] and spec.get() == CUSTOM_SINGLE:
+            if kind.get() not in (KIND_LABELS['algebra'],KIND_LABELS['mapped']) and spec.get() == CUSTOM_SINGLE:
                 single_label.grid()
                 single_entry.grid()
             else:
@@ -949,14 +1203,17 @@ def question_generator(initial_mode=None):
                 single_entry.grid_remove()
 
         def update_choices(*args):
-            dist_box.configure(state="disabled" if kind.get()==KIND_LABELS["algebra"] else "readonly")
+            mapped = kind.get()==KIND_LABELS['mapped']
+            dist_box.configure(state="disabled" if kind.get() in (KIND_LABELS['algebra'],KIND_LABELS['mapped']) else "readonly")
+            chooser.configure(state='disabled' if mapped else 'normal')
+            map_entry.configure(state='normal' if mapped else 'disabled')
             chooser.configure(values=list(DOMAINS) + list(domain_library(snapshot_settings())) + [CUSTOM_SINGLE] if kind.get() != KIND_LABELS['algebra'] else ['x','x,y,z','x,x^2,x^{-1},1'])
             if kind.get() == KIND_LABELS['algebra'] and spec.get() == CUSTOM_SINGLE:
                 spec.set('x')
             update_single()
 
         # Restore the single-number editor when editing a saved singleton.
-        if kind.get() != KIND_LABELS['algebra'] and spec.get() not in DOMAINS:
+        if kind.get() not in (KIND_LABELS['algebra'],KIND_LABELS['mapped']) and spec.get() not in DOMAINS:
             try:
                 single_var.set(single_number_spec(spec.get()))
                 spec.set(CUSTOM_SINGLE)
@@ -973,28 +1230,41 @@ def question_generator(initial_mode=None):
                     raise ValueError('佔位符已存在')
                 if old is not None:
                     del new[old]
-                value = single_number_spec(single_var.get()) if kind.get() != KIND_LABELS['algebra'] and spec.get() == CUSTOM_SINGLE else spec.get().strip()
-                new[key] = [LABEL_KINDS[kind.get()], value] + ([dist_var.get()] if kind.get()!=KIND_LABELS["algebra"] else [])
+                value = single_number_spec(single_var.get()) if kind.get() not in (KIND_LABELS['algebra'],KIND_LABELS['mapped']) and spec.get() == CUSTOM_SINGLE else spec.get().strip()
+                new_kind = LABEL_KINDS[kind.get()]
+                new[key] = ['mapped', map_var.get().strip()] if new_kind=='mapped' else [new_kind, value] + ([dist_var.get()] if new_kind!='algebra' else [])
                 compile_table(new, snapshot_settings())
                 table_var.set(json.dumps(new,ensure_ascii=False))
                 dialog.destroy()
             except (ValueError, KeyError, ZeroDivisionError, OverflowError) as e:
                 messagebox.showerror('集合錯誤',str(e),parent=dialog)
         def preview():
+            if kind.get() in (KIND_LABELS['mapped'], KIND_LABELS['algebra']):
+                return
             try:
                 value = single_number_spec(single_var.get()) if spec.get()==CUSTOM_SINGLE else spec.get().strip()
                 vs=domain_values(value,domain_library(snapshot_settings()))
                 ps=probabilities(vs,distribution_library(snapshot_settings())[dist_var.get()])
                 messagebox.showinfo('分布預覽',f'元素數：{len(vs)}\n'+ '\n'.join(f'{v}: {p:.4%}' for v,p in zip(vs[:100],ps[:100])) + ('\n…' if len(vs)>100 else ''),parent=dialog)
             except (ValueError,KeyError,ZeroDivisionError,OverflowError) as e: messagebox.showerror('預覽失敗',str(e),parent=dialog)
-        ttk.Button(dialog,text='預覽分布',command=preview).grid(row=5,column=0,pady=8)
-        ttk.Button(dialog,text='確定',command=commit).grid(row=5,column=1,pady=8)
+        preview_btn=ttk.Button(dialog,text='預覽分布',command=preview)
+        preview_btn.grid(row=7,column=0,pady=8)
+        def preview_state(*args):
+            preview_btn.configure(state='disabled' if kind.get() in (KIND_LABELS['algebra'],KIND_LABELS['mapped']) else 'normal')
+        kind.trace_add('write', preview_state)
+        preview_state()
+        ttk.Button(dialog,text='確定',command=commit).grid(row=7,column=1,pady=8)
     def remove_row():
         selected = tree.selection()
         if not selected or selected[0] == '*':
             return
         rows = current_rows()
         del rows[selected[0]]
+        try:
+            compile_table(rows, snapshot_settings())
+        except (ValueError, KeyError, ZeroDivisionError, OverflowError) as e:
+            messagebox.showerror('無法刪除',str(e))
+            return
         table_var.set(json.dumps(rows,ensure_ascii=False))
     controls = ttk.Frame(table_frame)
     controls.grid(row=1,column=0,sticky='w')
@@ -1028,6 +1298,7 @@ def question_generator(initial_mode=None):
     update_seed_state()
     questions = []
     sources = []
+    answers = []
     output_frame = ttk.Frame(root)
     output = tk.Listbox(output_frame, font=('Consolas', 12), selectmode=tk.EXTENDED, exportselection=False)
     vertical = ttk.Scrollbar(output_frame, orient='vertical', command=output.yview)
@@ -1057,16 +1328,19 @@ def question_generator(initial_mode=None):
         for i in reversed(indices):
             del questions[i]
             del sources[i]
+            del answers[i]
         refresh_questions()
 
     def clear_questions():
         if questions and messagebox.askyesno('清空題目區', '確定清空全部題目？', parent=root):
             questions.clear()
             sources.clear()
+            answers.clear()
             refresh_questions()
     buttons = ttk.Frame(root)
     buttons.pack(fill='x', padx=12)
     def remember():
+        text_to_context()
         try:
             save_settings({key: var.get() for key, var in variables.items()})
             return True
@@ -1107,6 +1381,7 @@ def question_generator(initial_mode=None):
     preset_box.configure(values=list(presets))
 
     def add_preset():
+        text_to_context()
         if not preset_ok:
             messagebox.showerror('Preset 錯誤', '請先修復設定檔，避免覆寫原有資料。')
             return
@@ -1158,6 +1433,10 @@ def question_generator(initial_mode=None):
             if key == 'domain' and value not in DOMAINS:
                 value = DEFAULT_SETTINGS[key]
             if key == 'random_mode' and value not in ('真隨機', '偽隨機'):
+                value = DEFAULT_SETTINGS[key]
+            if key == 'context_min_lines' and value not in ('0','1','2','3'):
+                value = DEFAULT_SETTINGS[key]
+            if key == 'answer_back' and value not in ('0','1'):
                 value = DEFAULT_SETTINGS[key]
             variables[key].set(value)
         remember()
@@ -1225,12 +1504,13 @@ def question_generator(initial_mode=None):
         if questions and not messagebox.askyesno('載入出題 Preset', '重新生成並取代目前題目區？', parent=root):
             return
         try:
-            new_questions, new_sources = regenerate_recipe(recipe)
+            new_questions, new_sources, new_answers = regenerate_recipe(recipe, with_answers=True)
         except (ValueError, KeyError, IndexError, ZeroDivisionError, OverflowError) as e:
             messagebox.showerror('生成錯誤', str(e))
             return
         questions[:] = new_questions
         sources[:] = new_sources
+        answers[:] = new_answers
         refresh_questions()
 
     def delete_recipe():
@@ -1256,10 +1536,12 @@ def question_generator(initial_mode=None):
             root.destroy()
 
     def generate():
+        text_to_context()
         try:
             snapshot = {key: var.get() for key, var in variables.items()}
-            result = generate_batch(snapshot, existing=questions)
-            questions.extend(result)
+            result = generate_batch(snapshot, existing=questions, with_answers=True)
+            questions.extend(question for question, _ in result)
+            answers.extend(answer for _, answer in result)
             sources.extend([snapshot] * len(result))
             refresh_questions()
             output.see(tk.END)
@@ -1270,6 +1552,7 @@ def question_generator(initial_mode=None):
         root.clipboard_clear()
         root.clipboard_append(question_text())
     def save_pdf():
+        text_to_context()
         text = question_text()
         if not text.strip():
             messagebox.showwarning('提示', '請先生成題目')
@@ -1280,17 +1563,22 @@ def question_generator(initial_mode=None):
         if not path:
             return
         try:
-            export_pdf(text, path, context=variables['context'].get())
+            export_pdf(text, path, context=variables['context'].get(),
+                       answers=answers if variables['answer_back'].get() == '1' else None,
+                       context_min_lines=variables['context_min_lines'].get())
             messagebox.showinfo('完成', f'PDF 已儲存：\n{path}')
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             messagebox.showerror('PDF 輸出錯誤', str(e))
     def preview():
+        text_to_context()
         text = question_text()
         if not text.strip():
             messagebox.showwarning('提示', '請先生成題目')
             return
         try:
-            preview_pdf(text, context=variables['context'].get())
+            preview_pdf(text, context=variables['context'].get(),
+                        answers=answers if variables['answer_back'].get() == '1' else None,
+                       context_min_lines=variables['context_min_lines'].get())
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             messagebox.showerror('PDF 預覽錯誤', str(e))
     ttk.Button(buttons, text='預覽結果', command=preview).pack(side='left', padx=4)
@@ -1299,6 +1587,15 @@ def question_generator(initial_mode=None):
     ttk.Button(buttons, text='複製 LaTeX', command=copy).pack(side='left', padx=4)
     ttk.Button(buttons, text='刪除題目', command=delete_questions).pack(side='left', padx=4)
     ttk.Button(buttons, text='清空題目區', command=clear_questions).pack(side='left', padx=4)
+    answer_button_text = tk.StringVar()
+    def answer_button_status(*args):
+        answer_button_text.set('輸出答案：開啟' if variables['answer_back'].get() == '1'
+                               else '輸出答案：關閉')
+    def toggle_answers():
+        variables['answer_back'].set('0' if variables['answer_back'].get() == '1' else '1')
+    variables['answer_back'].trace_add('write', answer_button_status)
+    answer_button_status()
+    ttk.Button(buttons, textvariable=answer_button_text, command=toggle_answers).pack(side='left', padx=4)
     root.protocol('WM_DELETE_WINDOW', on_close)
     ttk.Label(root, textvariable=status).pack(anchor='w', padx=12, pady=(8,0))
     output_frame.pack(fill='both', expand=True, padx=12, pady=10)

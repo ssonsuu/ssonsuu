@@ -1,3 +1,4 @@
+import re
 import question_generator_v18 as q
 import expansion_generator as e
 import sympy as sp
@@ -217,3 +218,178 @@ with TemporaryDirectory() as tmp:
         else: raise AssertionError('expected missing engine')
         which.assert_called_once_with('xelatex')
 print('Context memory, preset compatibility, LaTeX safety, layout and engine selection passed.')
+
+# Backside answer records use exactly the sampled AST and never re-randomize.
+ans_mapping={'x':('algebra',['x']), 'y':('algebra',['y'])}
+def answer(expr):
+    return q.answer_latex(q.Parser(expr,[1],symbol_domains=ans_mapping).parse())
+for expr, expected in [
+    ('2+3*4','14'), ('1/2+1/3',r'\frac{5}{6}'), ('(x+2)(x-2)','x^{2} - 4'),
+    ('2x+3=7','x=2'), ('x^2=4',r'x\in \left\{-2, 2\right\}'),
+    ('x=x+1',r'\varnothing'), ('x=2=3',r'\varnothing'),
+    ('1/0',r'\text{Undefined}'), ('1=1',r'\text{True}'), ('1=2',r'\text{False}'),
+    ('x/x',r'1\quad (x\ne 0)'), ('(x^(1/2))^2=x',r'x\in \left[0, \infty\right)'),
+    ('(-8)^(1/3)','-2'), ('x+y=2','x + y=2')
+]:
+    assert answer(expr)==expected,(expr,answer(expr))
+assert r'\in' in answer('x/x=1') and '0' in answer('x/x=1')
+assert q.normalize_expression(q.Parser('2{3+4}',[1]).parse(),1)=='2(3+4)'
+# Fixed numeric placeholders and random-sign templates are checked against independent exact arithmetic.
+cfg=dict(q.DEFAULT_SETTINGS,count='30',template='a s a',seed='384',
+         symbol_table=json.dumps({'*':['number','[1,30]']}),probability='1')
+records=q.generate_batch(cfg,with_answers=True)
+assert [x for x,y in records]==q.generate_batch(cfg)
+for question,ans in records:
+    m=q.question_key(question)
+    match=re.fullmatch(r'(\d+)([+-])(\d+)',m)
+    assert match
+    a,op,b=match.groups()
+    assert int(ans)==(int(a)+int(b) if op=='+' else int(a)-int(b))
+# Main / expansion, cross-batch uniqueness, mixed preset regeneration.
+cfg=dict(q.DEFAULT_SETTINGS,count='10',template='(x+a)^2',seed='42',random_mode='偽隨機',
+         symbol_table=json.dumps({'*':['number','[1,30]'],'x':['algebra','x']}))
+first=q.generate_batch(cfg,with_answers=True)
+for output in ('原式','展開式','原式＝展開式'):
+    exp=dict(cfg,generator_mode='expansion',expansion_output=output)
+    pairs=q.generate_batch(exp,with_answers=True)
+    assert [x for x,y in pairs]==q.generate_batch(exp)
+    assert [y for x,y in pairs]==[y for x,y in first]
+second=q.generate_batch(cfg,existing=[x for x,y in first],with_answers=True)
+assert len({q.question_key(x) for x,y in first+second})==20
+questions,sources,answers=q.regenerate_recipe([cfg,cfg],with_answers=True)
+assert list(zip(questions,answers))==first+second
+# Number of answers must match; front-only switch preserves page count.
+text='\n'.join(f'$$x+{i}$$' for i in range(1,18))
+answers=[str(i) for i in range(1,18)]
+assert q.latex_document(text,answers=answers).count(r'\newpage')==3
+assert q.latex_document(text).count(r'\newpage')==1
+try: q.latex_document(text,answers=answers[:-1])
+except ValueError: pass
+else: raise AssertionError('mismatched answer count accepted')
+with TemporaryDirectory() as tmp:
+    path=Path(tmp)/'legacy.json'
+    old={k:v for k,v in q.DEFAULT_SETTINGS.items() if k not in ('context','answer_back')}
+    q.save_presets({'old':[old]},path)
+    assert q.load_question_presets(path)['old']==[old]
+    path.write_text(json.dumps(old),encoding='utf-8')
+    assert q.load_settings(path)['answer_back']=='1'
+print('Answer AST, equations, fractions, paired sampling, mixed recipes and duplex LaTeX passed.')
+
+# Answer pages must follow front-page reading order, with only the answer underlined.
+text='\n'.join(f'$$x+{i}$$' for i in range(1,34))
+answers=[str(i*11) for i in range(1,34)]
+doc=q.latex_document(text,answers=answers,context='Calculate')
+pages=doc.split(r'\newpage')
+assert len(pages)==6
+for page_index,page in enumerate(pages):
+    if page_index%2==0:
+        assert r'\underline{' not in page
+    else:
+        pairs=re.findall(r'\\sbox\{\\answerrow\}\{(\d+)\. \$\\displaystyle\\underline\{(\d+)\}\$\}',page)
+        start=(page_index//2)*16+1
+        assert [(int(n),int(a)) for n,a in pairs]==[(n-start+1,n*11) for n in range(start,min(start+16,34))]
+print('Back page answer order, per-page numbering and answer-only underline passed.')
+
+# Three-line context: exact manual breaks, blank rows, indentation, reserve and memory.
+assert q.context_lines('',0)==[]
+assert q.context_lines('',3)==['','','']
+assert q.context_lines('A\n\nB',0)==['A','','B']
+assert q.context_lines('A\n',0)==['A','']
+assert q.context_lines('A',3)==['A','','']
+assert q.context_lines('A\r\nB',1)==['A','B']
+assert q.context_latex('  A   B') == r'\ \ A\ \ \ B'
+for invalid in ('A\nB\nC\nD','\n\n\n'):
+    try: q.context_lines(invalid)
+    except ValueError: pass
+    else: raise AssertionError('four lines accepted')
+three=q.latex_document(text,context='A\n\nB',answers=answers)
+assert three.count(r'\noindent\usebox{\contextrow}\par')==3
+assert r'\sbox{\contextrow}{\strut }' in three
+assert q.latex_document(text,context='A',context_min_lines=3).count(r'\noindent\usebox{\contextrow}\par')==3
+assert q.latex_document(text,context='',context_min_lines=3).count(r'\noindent\usebox{\contextrow}\par')==3
+assert q.latex_document(text,context='A',answers=None).count(r'\newpage')==2
+assert q.latex_document(text,context='A',answers=answers).count(r'\newpage')==5
+with TemporaryDirectory() as tmp:
+    path=Path(tmp)/'context.json'
+    defaults={k:v for k,v in q.DEFAULT_SETTINGS.items() if k!='context_min_lines'}
+    q.save_presets({'old':[defaults]},path)
+    assert q.load_question_presets(path)['old']==[defaults]
+    path.write_text(json.dumps(defaults),encoding='utf-8')
+    assert q.load_settings(path)['context_min_lines']=='0'
+    q.save_settings(dict(defaults,context='A\n\nB',context_min_lines='3',answer_back='0'),path)
+    saved=q.load_settings(path)
+    assert (saved['context'],saved['context_min_lines'],saved['answer_back'])==('A\n\nB','3','0')
+print('Three-line Context, explicit blank rows, reserved space and answer toggle settings passed.')
+
+# Fixed numeric mappings: dependencies are resolved once per question, lazily.
+from mapping_expr import compile_mapping
+from fractions import Fraction as F
+rows = {'*':['number','[1,5]'], 'd':['mapped','a+c'],
+        'c':['mapped','b/2'], 'b':['mapped','2a+1'],
+        'a':['fixed_number','1/2,2/3,3'], 'x':['algebra','x']}
+compiled=q.compile_table(rows)
+rng=random.Random(19)
+seen=set()
+for _ in range(100):
+    parser=q.Parser('d+b+a+b+c', [1], rng=rng, symbol_domains=compiled)
+    tree=parser.parse()
+    v=parser.fixed_values
+    assert v['b']==2*v['a']+1 and v['c']==v['b']/2 and v['d']==v['a']+v['c']
+    assert nums(tree)==[v['d'],v['b'],v['a'],v['b'],v['c']]
+    seen.add(v['a'])
+assert len(seen)==3
+p=q.Parser('b-b', [1], symbol_domains=compiled)
+assert q.to_sympy(p.parse()) == 0 and 'a' in p.fixed_values
+assert compile_mapping('abs(-a)+a^-2+0.125+(a+1)(a-1)').evaluate(lambda _:F(2))==F(43,8)
+assert compile_mapping('0.12345678901234567890123456789').evaluate(lambda _:F(1))==F('0.12345678901234567890123456789')
+for bad in ('', 'a[0]', '__import__("os")', 'a//2', 'a%2', 'abs(a,a)', 's+1', '2**'):
+    try: compile_mapping(bad)
+    except ValueError: pass
+    else: raise AssertionError(f'invalid formula accepted: {bad}')
+for bad in (
+    {'a':['mapped','a']}, {'a':['mapped','b'],'b':['mapped','a']},
+    {'a':['mapped','b']}, {'a':['mapped','b'],'b':['number','1,2']},
+    {'a':['mapped','b'],'b':['algebra','x']}, {'*':['mapped','1']},
+):
+    try: q.compile_table(bad)
+    except ValueError: pass
+    else: raise AssertionError(f'invalid dependency accepted: {bad}')
+for bad in ('1/(a-a)', '0^0', 'a^(1/2)', 'a^101'):
+    m=q.compile_table({'a':['fixed_number','2'],'b':['mapped',bad]})
+    try: q.Parser('b', [1], symbol_domains=m).parse()
+    except ValueError: pass
+    else: raise AssertionError(f'undefined mapping accepted: {bad}')
+
+rows={'*':['number','[1,5]'],'a':['fixed_number','[1,10]'],
+      'b':['mapped','2*a'],'c':['mapped','a^2'],'x':['algebra','x']}
+config=dict(q.DEFAULT_SETTINGS,symbol_table=json.dumps(rows), count='10', seed='42',
+            probability='1', random_mode='偽隨機',template='x^2+bx+c')
+records=q.generate_batch(config,with_answers=True)
+assert records==q.generate_batch(config,with_answers=True) and len({a for a,_ in records})==10
+for question,answer in records:
+    assert 'x' in question and 'x' in answer
+for i in range(1,11):
+    r=dict(rows,a=['fixed_number',str(i)])
+    m=q.compile_table(r)
+    p=q.Parser('x^2+bx+c', [1], symbol_domains=m)
+    node=p.parse()
+    assert sp.expand(q.to_sympy(node)-(x+i)**2)==0
+    expected=q.answer_latex(node)
+    for mode in ('main mode','expansion'):
+        st=dict(config,symbol_table=json.dumps(r),generator_mode=mode,count='1')
+        assert q.generate_batch(st,with_answers=True)[0][1]==expected
+config2=dict(config,generator_mode='expansion')
+assert len(set(q.generate_batch(config2)))==10
+for mode in ('真隨機','偽隨機'):
+    st=dict(config,random_mode=mode,count='3')
+    assert len(q.generate_batch(st,with_answers=True))==3
+with TemporaryDirectory() as tmp:
+    path=Path(tmp)/'mapping.json'
+    q.save_presets({'mapped':config},path)
+    saved=q.load_presets(path)['mapped']
+    assert q.table_rows(saved)==rows and q.generate_batch(saved)==q.generate_batch(config)
+    q.save_presets({'mapped':[config]},path)
+    assert q.load_question_presets(path)['mapped']==[config]
+    q.save_settings(config,path)
+    assert q.table_rows(q.load_settings(path))==rows
+print('Fixed mapping arithmetic, lazy dependencies, validation, both modes, answers and persistence passed.')
