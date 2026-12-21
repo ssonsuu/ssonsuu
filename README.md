@@ -1,6 +1,17 @@
 # MathGenerator
 
-版本 0.1.8 整合式題庫生成器：同一視窗切換 main mode / expansion。
+版本 0.1.9 整合式題庫生成器：同一視窗切換 main mode / expansion / 配方法。
+
+## v0.1.9 配方法
+
+新增「配方法」生成模式，題目保留原模板抽樣後的式子，背面答案為唯一平移標準式（有理數係數精確計算）：
+
+- 二次：a(x-h)^2+k。
+- 三次：a(x-h)^3+p(x-h)+k；平移消去二次項，兩個 x-h 使用相同 h。
+
+例如 `(x+1)(x+3)` → `(x+2)^2-1`；`(x+1)(x+2)(x+3)` → `(x+2)^3-(x+2)`。模板不限一般式，可用因式、括號、分數及現有數字／固定數字／固定映射佔位符。變數須設成代數類型（例如 x → x）。支援 Seed、偽隨機去重、Preset、出題 Preset 與背面答案，展開輸出選項在配方法模式停用。
+
+配方法只接受化簡後為一元二次或三次的有理係數多項式，不接受等號、多元式、含變數的分母及變數負次方。指數須為絕對值不超過 30 的整數，中間多項式次數上限 30；抽樣若導致降次或無效式，本次生成提示錯誤且整批不新增。
 
 ## v0.1.8 修正
 
@@ -20,10 +31,10 @@
 1. 在 Windows 執行 `setup.cmd`（第一次需要建立環境）。
 2. 執行 `build.cmd`，測試生成器與更新模組後打包 MathGenerator.exe 和 Updater.exe。
 3. `dist/` 是可執行發行版；`release/` 會生成兩個檔案：
-   - `MathGenerator-0.1.8-windows.zip`
-   - `MathGenerator-0.1.8-windows.zip.sha256`
-4. 到 https://github.com/ssonsuu/ssonsuu/releases/new ，選擇或建立標籤 `v0.1.8`，填入版本說明，將上述兩個檔案都上傳為 Release assets，發布正式版本，不勾選 prerelease。
-5. 下一次更新先修改 `app_version.py` 中的 VERSION（例如 0.1.9），提交原始碼，重跑 build.cmd，再以相同版本的 `v0.1.9` 標籤發布新的兩個資產。不要只上傳 GitHub 自動產生的 Source code ZIP。
+   - `MathGenerator-0.1.9-windows.zip`
+   - `MathGenerator-0.1.9-windows.zip.sha256`
+4. 到 https://github.com/ssonsuu/ssonsuu/releases/new ，選擇或建立標籤 `v0.1.9`，填入版本說明，將上述兩個檔案都上傳為 Release assets，發布正式版本，不勾選 prerelease。
+5. 下一次更新先修改 `app_version.py` 中的 VERSION（例如 0.1.10），提交原始碼，重跑 build.cmd，再以相同版本的 `v0.1.10` 標籤發布新的兩個資產。不要只上傳 GitHub 自動產生的 Source code ZIP。
 
 版本號由 app_version.py 統一控制，打包時自動產生 version.json 並產生 SHA-256。不要手動修改已發布的版本或 ZIP；若有修正應增加版本號。打包不再附帶專案內的私人 Preset JSON，避免公開或覆蓋使用者資料。前次 dist 保留在 build/stage-*/previous-dist。
 
@@ -70,7 +81,7 @@ EXE 的設定、一般 Preset、出題 Preset、Domain/Distribution 庫和更新
 ISO B4（250 × 353 mm），直向，12pt，左右各 8 題，每頁最多 16 題。相鄰題目起始位置間距 4 cm，四周邊距 1.27 cm，右欄內縮 1 cm。每欄最後一題保留作答空間。
 
 ## 模式切換
-主程式 `question_generator_v18.py` 的「生成模式」可切換 main mode / expansion。展開模式可選原式、展開式、原式＝展開式；選項只影響新生成題目。共用題目區、參數及 Preset，可混合兩模式的批次。舊 Preset 預設為 main mode。舊獨立展開設定 JSON 不會自動遷移。`expansion_generator.py` 保留為相容入口，不再單獨打包。
+主程式 `question_generator_v18.py` 的「生成模式」可切換 main mode / expansion / 配方法。展開模式可選原式、展開式、原式＝展開式；選項只影響新生成題目。配方法固定輸出原題及配方後答案。共用題目區、參數及 Preset，可混合三模式的批次。舊 Preset 預設為 main mode。舊獨立展開設定 JSON 不會自動遷移。`expansion_generator.py` 保留為相容入口，不再單獨打包。
 
 ## Domain / Distribution
 - 佔位符表格可直接輸入區間 `[1,10]`、`(1,10]`、整數集合 `{2,3,5}`，或複合式 `([-10,10] - {0}) & [-5,5]`。`|` 聯集、`&` 交集、`-` 差集；交集優先，聯集與差集同級左結合。區間只取整數；舊分數選項與逗號分隔有理數仍支援。
@@ -84,7 +95,7 @@ Main mode 與 Expansion 支援最外層 `=`（例如 `ax+b=c`、`(x+c)^2=c^2+2cx
 
 ### 偽隨機整題去重
 
-偽隨機模式會比較最終輸出的 LaTeX（忽略外部排版包裝與空白），排除本批及目前題目區已存在的題目。Main mode、Expansion 三種輸出及出題 Preset 重建均適用。真隨機模式仍允許重複。刪除或清空題目後，相應題目可以再次生成。這不是代數等價判定，例如 `2+3` 與 `3+2` 仍視為不同題。若連續 1000 次抽樣都重複，整批取消並提示減少題數或擴大數字域；此限制不是對所有可能題目的窮舉證明。去重可能改變原始權重的實際分布，固定 Seed 在相同既有題目與設定下仍可重現。
+偽隨機模式會比較最終輸出的 LaTeX（忽略外部排版包裝與空白），排除本批及目前題目區已存在的題目。Main mode、Expansion 三種輸出、配方法及出題 Preset 重建均適用。真隨機模式仍允許重複。刪除或清空題目後，相應題目可以再次生成。這不是代數等價判定，例如 `2+3` 與 `3+2` 仍視為不同題。若連續 1000 次抽樣都重複，整批取消並提示減少題數或擴大數字域；此限制不是對所有可能題目的窮舉證明。去重可能改變原始權重的實際分布，固定 Seed 在相同既有題目與設定下仍可重現。
 
 ## Context（三行模式 v0.1.4）
 - 主介面最上方 Context 為三行文字區，預設空白、左對齊、12pt。Enter 手動換行，連續 Enter 保留空白行，重複空格及縮排保留。預留行數可選 0（自動）、1、2、3；取實際行數與預留行數較大者，最多三行。完全空白且預留 0 時不佔高度。PDF 第一頁兩欄上方顯示，第二頁起保持原版面。

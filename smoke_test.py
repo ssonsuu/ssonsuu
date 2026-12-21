@@ -402,3 +402,88 @@ with TemporaryDirectory() as tmp:
     q.save_settings(config,path)
     assert q.table_rows(q.load_settings(path))==rows
 print('Fixed mapping arithmetic, lazy dependencies, validation, both modes, answers and persistence passed.')
+
+# Completing the square / cubic translation: exact canonical form and
+# original sampled expression must be algebraically identical.
+completion_symbols = {'x': ('algebra', ['x']), 'y': ('algebra', ['y'])}
+def completion_node(expr):
+    return q.Parser(expr, [1], symbol_domains=completion_symbols).parse()
+for expr, expected in [
+    ('2x^2+8x+3', r'2\left(x+2\right)^{2}-5'),
+    ('(x+1)(x+3)', r'\left(x+2\right)^{2}-1'),
+    ('-x^2+3x-4', r'-\left(x-\frac{3}{2}\right)^{2}-\frac{7}{4}'),
+    ('(x^2+2x)/2', r'\frac{1}{2}\left(x+1\right)^{2}-\frac{1}{2}'),
+    ('x^2', r'x^{2}'),
+    ('x^4-x^4+x^2', r'x^{2}'),
+    ('x^3+6x^2+5x+2', r'\left(x+2\right)^{3}-7\left(x+2\right)+8'),
+    ('(x+1)(x+2)(x+3)', r'\left(x+2\right)^{3}-\left(x+2\right)'),
+    ('(x-1)^3+2x', r'\left(x-1\right)^{3}+2\left(x-1\right)+2'),
+    ('y^3-6y^2+12y-8', r'\left(y-2\right)^{3}'),
+    ('x^3-2x+1', r'x^{3}-2x+1'),
+    ('x^2+2^-1', r'x^{2}+\frac{1}{2}'),
+]:
+    node = completion_node(expr)
+    form = q.complete_polynomial(node)
+    assert form.latex() == expected, (expr, form.latex(), expected)
+    variable = sp.Symbol(form.variable)
+    shifted = variable - form.shift
+    assert sp.expand(q.to_sympy(node) -
+                     (form.leading*shifted**form.degree + form.linear*shifted + form.constant)) == 0
+for expr in ('x+1', '2', 'x^4', 'x^2+y', 'x^2=1', 'x^2/x*x',
+             'x^2+x^-1', 'x^2/(x-x)', 'x^2+0^0', 'x^2+x^(1/2)',
+             'x^2+x^x', 'x^30*x'):
+    try:
+        q.complete_polynomial(completion_node(expr))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('invalid completion template accepted: ' + expr)
+
+# Independent exact coefficient checks, including fractional/negative leaders.
+for degree in (2, 3):
+    rng = random.Random(9 + degree)
+    for _ in range(100):
+        coeffs = [F(rng.randint(-5, 5), rng.randint(1, 5)) for _ in range(degree + 1)]
+        if not coeffs[0]:
+            coeffs[0] = F(-1, 2)
+        symbols = {'x': ('algebra', ['x'])}
+        for name, coefficient in zip('abcd', coeffs):
+            symbols[name] = ('fixed_number', [coefficient])
+        template = 'ax^2+bx+c' if degree == 2 else 'ax^3+bx^2+cx+d'
+        node = q.Parser(template, [1], symbol_domains=symbols).parse()
+        form = q.complete_polynomial(node)
+        original = sum(sp.Rational(c.numerator, c.denominator)*x**(degree-i)
+                       for i,c in enumerate(coeffs))
+        shifted = x - form.shift
+        reconstructed = form.leading*shifted**degree + form.linear*shifted + form.constant
+        assert sp.expand(original-reconstructed) == 0
+        assert sp.Poly(sp.expand(original.subs(x, x+form.shift)), x).nth(degree-1) == 0
+
+completion_settings = dict(q.DEFAULT_SETTINGS, generator_mode=q.COMPLETION_MODE,
+    count='8', seed='42', random_mode='偽隨機', probability='1',
+    template='(x+a)(x+b)', symbol_table=json.dumps({
+        'a':['fixed_number','[1,30]'], 'b':['mapped','2*a'], 'x':['algebra','x']}))
+first = q.generate_batch(completion_settings, with_answers=True)
+assert first == q.generate_batch(completion_settings, with_answers=True)
+assert [question for question,_ in first] == q.generate_batch(completion_settings)
+assert all('}{' not in question and ')(' in question for question,_ in first)
+second = q.generate_batch(completion_settings, existing=[q for q,_ in first], with_answers=True)
+assert len({q.question_key(question) for question,_ in first+second}) == 16
+mixed = [dict(completion_settings,count='1',template='x^2+4x+1'),
+         dict(completion_settings,count='1',template='(x+1)(x+2)(x+3)'),
+         main, expanded]
+questions,sources,answers = q.regenerate_recipe(mixed, with_answers=True)
+assert answers[:2] == [r'\left(x+2\right)^{2}-3', r'\left(x+2\right)^{3}-\left(x+2\right)']
+assert len(questions) == len(sources) == len(answers) == 18
+assert q.regenerate_recipe(q.question_recipe(sources), with_answers=True)[2] == answers
+assert q.latex_document('\n'.join(questions),answers=answers).count(r'\newpage') == 3
+with TemporaryDirectory() as tmp:
+    path=Path(tmp)/'completion.json'
+    q.save_settings(completion_settings,path)
+    assert q.load_settings(path)==completion_settings
+    q.save_presets({'completion':completion_settings},path)
+    assert q.load_presets(path)['completion']==completion_settings
+    q.save_presets({'mixed':mixed},path)
+    rec=q.load_question_presets(path)['mixed']
+    assert q.regenerate_recipe(rec,with_answers=True)[2]==answers
+print('Completion mode: canonical quadratic/cubic form, exact algebra, validation, RNG, presets and duplex layout passed.')

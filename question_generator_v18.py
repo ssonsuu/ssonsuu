@@ -924,6 +924,141 @@ def answer_latex(node):
         return r'\text{Unable to evaluate}'
 
 
+COMPLETION_MODE = '配方法'
+GENERATOR_MODES = ('main mode', 'expansion', COMPLETION_MODE)
+COMPLETION_MAX_DEGREE = 30
+
+
+@dataclass(frozen=True)
+class CompletedPolynomial:
+    """a*(x-h)^degree + linear*(x-h) + constant, with exact coefficients."""
+    variable: str
+    degree: int
+    leading: object
+    shift: object
+    linear: object
+    constant: object
+
+    def latex(self):
+        def rational_latex(value):
+            return number_latex(Fraction(int(value.p), int(value.q)))
+        shifted = self.variable
+        if self.shift:
+            sign = '-' if self.shift > 0 else '+'
+            shifted = r'\left(' + shifted + sign + rational_latex(abs(self.shift)) + r'\right)'
+        parts = []
+        def term(coefficient, factor=''):
+            if coefficient == 0:
+                return
+            sign = '-' if coefficient < 0 else '+' if parts else ''
+            magnitude = abs(coefficient)
+            prefix = '' if factor and magnitude == 1 else rational_latex(magnitude)
+            parts.append(sign + prefix + factor)
+        term(self.leading, shifted + '^{' + str(self.degree) + '}')
+        if self.degree == 3:
+            term(self.linear, shifted)
+        term(self.constant)
+        return ''.join(parts)
+
+
+def complete_polynomial(node):
+    """Convert one sampled AST to a genuine univariate polynomial over QQ.
+
+    Reject variable denominators before cancellation (domain holes), and
+    bound intermediate degrees so unsupported templates cannot expand without limit.
+    """
+    t = sp.Dummy('completion')
+    variables = set()
+    def poly(value):
+        return sp.Poly(value, t, domain=sp.QQ)
+    def degree(p):
+        return 0 if p.is_zero else int(p.degree())
+    def bound(n):
+        if n > COMPLETION_MAX_DEGREE:
+            raise ValueError(f'配方法中間多項式次數不可超過 {COMPLETION_MAX_DEGREE}')
+    def value(n):
+        k = n.kind
+        if k == 'eq':
+            raise ValueError('配方法只接受多項式，不接受等號')
+        if k == 'num':
+            v = Fraction(n.value)
+            return poly(sp.Rational(v.numerator, v.denominator))
+        if k in ('alg', 'var'):
+            m = re.fullmatch(r'([A-Za-z])(?:\^\{([-+]?\d+)\})?', n.value)
+            if not m:
+                raise ValueError('配方法僅支援單字母變數與整數次方')
+            variables.add(m[1])
+            if len(variables) > 1:
+                raise ValueError('配方法僅支援一元多項式')
+            exponent = int(m[2]) if m[2] is not None else 1
+            if exponent < 0:
+                raise ValueError('配方法不接受變數的負次方')
+            bound(exponent)
+            return poly(t ** exponent)
+        if k in ('group', 'brace'):
+            return value(n.left)
+        if k == 'unary':
+            a = value(n.left)
+            return -a if n.value == '-' else a
+        a, b = value(n.left), value(n.right)
+        if k == 'power':
+            exponent = b.nth(0)
+            if degree(b) or not exponent.is_Integer or abs(exponent) > 30:
+                raise ValueError('配方法指數必須為絕對值不超過 30 的固定整數')
+            exponent = int(exponent)
+            if a.is_zero and exponent <= 0:
+                raise ValueError('零的非正次方未定義')
+            if exponent < 0:
+                if degree(a):
+                    raise ValueError('配方法不接受變數的負次方')
+                return poly(a.nth(0) ** exponent)
+            bound(degree(a) * exponent)
+            return a ** exponent
+        if k == 'frac' or n.value in ('/', r'\div'):
+            if b.is_zero:
+                raise ValueError('配方法分母不可為零')
+            if degree(b):
+                raise ValueError('配方法不接受含變數的分母')
+            return a.mul_ground(1 / b.nth(0))
+        if k == 'bin':
+            if n.value == '+':
+                return a + b
+            if n.value == '-':
+                return a - b
+            if n.value in ('implicit', '*', r'\cdot', r'\times'):
+                bound(degree(a) + degree(b))
+                return a * b
+        raise ValueError('配方法不支援此運算')
+    p = value(node)
+    n = degree(p)
+    if len(variables) != 1 or n not in (2, 3):
+        raise ValueError('配方法展開化簡後必須為一元二次或三次多項式；請檢查模板與係數集合')
+    a = p.nth(n)
+    h = -p.nth(n - 1) / (n * a)
+    linear = p.diff().eval(h) if n == 3 else sp.S.Zero
+    return CompletedPolynomial(next(iter(variables)), n, a, h, linear, p.eval(h))
+
+
+def generate_completion(settings, *, existing=()):
+    count = int(settings['count'])
+    p = float(settings['probability'])
+    if not 0 <= p <= 1:
+        raise ValueError('標準化概率須介於 0 與 1')
+    mapping = compile_table(table_rows(settings), settings)
+    fallback = mapping.pop('*')[1]
+    rng = make_rng(settings['random_mode'], settings['seed'])
+    unique = settings['random_mode'] == '偽隨機'
+    targets = parse_targets(settings['balanced_targets']) if unique else ()
+    def candidate():
+        node = Parser(settings['template'], fallback, rng=rng,
+                      balanced_targets=targets, symbol_domains=mapping).parse()
+        answer = complete_polynomial(node).latex()
+        original = normalize_expression(node, p, rng)
+        return '$$' + original + '$$', answer
+    return collect_questions(count, candidate, unique=unique, existing=existing,
+                             key=lambda pair: question_key(pair[0]))
+
+
 def expansion_line(pair, output):
     a, b = pair
     return '$$' + (b if output == '展開式' else a if output == '原式' else a + (r'\quad\Longrightarrow\quad ' if '=' in a else '=') + b) + '$$'
@@ -960,6 +1095,9 @@ def generate_expansion(settings, *, existing=(), with_nodes=False):
 
 def generate_batch(settings, *, existing=(), with_answers=False):
     mode = settings.get('generator_mode', 'main mode')
+    if mode == COMPLETION_MODE:
+        records = generate_completion(settings, existing=existing)
+        return records if with_answers else [question for question, _ in records]
     if mode == 'expansion':
         output = settings.get('expansion_output', '展開式')
         if output not in ('展開式', '原式', '原式＝展開式'):
@@ -1050,7 +1188,7 @@ def question_generator(initial_mode=None):
         remembered['context_min_lines'] = '0'
     if remembered['answer_back'] not in ('0', '1'):
         remembered['answer_back'] = '1'
-    if remembered['generator_mode'] not in ('main mode', 'expansion'):
+    if remembered['generator_mode'] not in GENERATOR_MODES:
         remembered['generator_mode'] = 'main mode'
     if remembered['expansion_output'] not in ('展開式', '原式', '原式＝展開式'):
         remembered['expansion_output'] = '展開式'
@@ -1102,19 +1240,25 @@ def question_generator(initial_mode=None):
     fields = [('新增題數', count), ('式子模板（支援 =；s 隨機 + 或 -）', template),
               ('標準化概率 [0,1]', probability)]
     for i, (label, var) in enumerate(fields):
-        ttk.Label(frame, text=label).grid(row=i, column=0, sticky='w', pady=4)
+        field_label = ttk.Label(frame, text=label)
+        field_label.grid(row=i, column=0, sticky='w', pady=4)
+        if var is template:
+            template_label = field_label
         ttk.Entry(frame, textvariable=var).grid(row=i, column=1, sticky='ew', pady=4)
     generator_bar = ttk.Frame(frame)
     generator_bar.grid(row=4, column=0, columnspan=2, sticky='ew', pady=4)
     ttk.Label(generator_bar, text='生成模式').pack(side='left', padx=(0, 8))
     ttk.Combobox(generator_bar, textvariable=variables['generator_mode'],
-                 values=('main mode', 'expansion'), state='readonly', width=15).pack(side='left')
+                 values=GENERATOR_MODES, state='readonly', width=15).pack(side='left')
     ttk.Label(generator_bar, text='展開輸出').pack(side='left', padx=(16, 8))
     expansion_box = ttk.Combobox(generator_bar, textvariable=variables['expansion_output'],
                                   values=('展開式', '原式', '原式＝展開式'), state='readonly', width=16)
     expansion_box.pack(side='left')
     def update_generator_mode(*args):
-        expansion_box.configure(state='readonly' if variables['generator_mode'].get() == 'expansion' else 'disabled')
+        mode = variables['generator_mode'].get()
+        expansion_box.configure(state='readonly' if mode == 'expansion' else 'disabled')
+        template_label.configure(text='式子模板（一元二次或三次多項式）' if mode == COMPLETION_MODE
+                                 else '式子模板（支援 =；s 隨機 + 或 -）')
     variables['generator_mode'].trace_add('write', update_generator_mode)
     update_generator_mode()
     table_var = variables['symbol_table']
