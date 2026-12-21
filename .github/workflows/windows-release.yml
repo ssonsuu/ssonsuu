@@ -1,0 +1,83 @@
+name: Windows release
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/windows-release.yml'
+
+concurrency:
+  group: mathgenerator-windows-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and test Windows executables
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed' }
+          & .\build.ps1
+      - name: Verify packaged version and executable startup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (& .\.venv\Scripts\python.exe -c "from app_version import VERSION; print(VERSION)").Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid app version' }
+          $marker = Get-Content .\dist\version.json -Raw | ConvertFrom-Json
+          if ($marker.version -ne $version) { throw 'Wrong packaged version' }
+          $exe = (Resolve-Path .\dist\MathGenerator.exe).Path
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--update-probe', $version) -PassThru
+          if (-not $proc.WaitForExit(90000)) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            throw 'Executable self-check timed out'
+          }
+          if ($proc.ExitCode -ne 0) { throw 'Executable self-check failed' }
+          $name = "MathGenerator-$version-windows.zip"
+          $archive = Get-Item -LiteralPath (Join-Path release $name)
+          $checksum = Get-Item -LiteralPath (Join-Path release "$name.sha256")
+          $actual = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = ((Get-Content -LiteralPath $checksum.FullName -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          if ($actual -ne $expected) { throw 'Release SHA-256 mismatch' }
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Publish verified release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:RELEASE_VERSION
+          $tag = "v$version"
+          $name = "MathGenerator-$version-windows.zip"
+          $repo = $env:GITHUB_REPOSITORY
+          gh release view $tag --repo $repo --json tagName
+          if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists; refusing to overwrite" }
+          $existing = git tag -l $tag
+          if ($existing) {
+            $tagCommit = (git rev-list -n 1 $tag).Trim()
+            if ($tagCommit -ne $env:GITHUB_SHA) { throw "Tag $tag points to a different commit" }
+          }
+          gh release create $tag "release/$name" "release/$name.sha256" --repo $repo --target $env:GITHUB_SHA --title "MathGenerator $tag" --notes-file README-release.md --draft
+          if ($LASTEXITCODE -ne 0) { throw 'Release draft or asset upload failed' }
+          gh release edit $tag --repo $repo --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Release publish failed; draft retained' }
+          gh release view $tag --repo $repo --json url,isDraft,isPrerelease,assets
+          if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
