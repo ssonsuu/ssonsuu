@@ -357,7 +357,7 @@ for bad in ('', 'a[0]', '__import__("os")', 'a//2', 'a%2', 'abs(a,a)', 's+1', '2
     else: raise AssertionError(f'invalid formula accepted: {bad}')
 for bad in (
     {'a':['mapped','a']}, {'a':['mapped','b'],'b':['mapped','a']},
-    {'a':['mapped','b']}, {'a':['mapped','b'],'b':['number','1,2']},
+    {'a':['mapped','b']},
     {'a':['mapped','b'],'b':['algebra','x']}, {'*':['mapped','1']},
 ):
     try: q.compile_table(bad)
@@ -487,3 +487,63 @@ with TemporaryDirectory() as tmp:
     rec=q.load_question_presets(path)['mixed']
     assert q.regenerate_recipe(rec,with_answers=True)[2]==answers
 print('Completion mode: canonical quadratic/cubic form, exact algebra, validation, RNG, presets and duplex layout passed.')
+
+# Ordinary numeric sources of fixed mappings are private to each mapping.
+# A scripted sampler proves the exact draw order, not merely equal values.
+class SequenceRandom:
+    def __init__(self, values):
+        self.values = iter(values)
+        self.draws = []
+    def choice(self, domain):
+        v = next(self.values)
+        assert v in domain, (v, domain)
+        self.draws.append(v)
+        return v
+
+random_source_rows = {
+    'a':['number','[1,30]'], 'c':['fixed_number','3'],
+    'b':['mapped','ac'], 'd':['mapped','a+a+c'], 'e':['mapped','b+d'],
+    'x':['algebra','x']
+}
+compiled = q.compile_table(random_source_rows)
+scripted = SequenceRandom([2,4,3,5,6])
+parser = q.Parser('a+b+a+b+d+e+c', [1], rng=scripted, symbol_domains=compiled)
+assert nums(parser.parse()) == [2,12,5,12,15,27,3]
+assert scripted.draws == [2,4,3,5,6]
+assert parser.mapping_samples == {('b','a'):F(4), ('d','a'):F(6)}
+assert 'a' not in parser.fixed_values
+assert parser.fixed_values == {'b':F(12),'c':F(3),'d':F(15),'e':F(27)}
+# Dependency can be omitted from the original template and resets next question.
+for sample in (7,8):
+    p = q.Parser('b-b', [1], rng=SequenceRandom([sample,3]), symbol_domains=compiled)
+    assert nums(p.parse()) == [3*sample,3*sample]
+    assert p.mapping_samples == {('b','a'):F(sample)}
+fraction_rows = dict(random_source_rows,c=['fixed_number','1/2'])
+p = q.Parser('b+b', [1], rng=SequenceRandom([3,F(1,2)]), symbol_domains=q.compile_table(fraction_rows))
+assert nums(p.parse()) == [F(3,2),F(3,2)]
+# Explicitly configured ordinary sources preserve their weighted distribution.
+weighted_rows = dict(random_source_rows,a=['number','[1,30]','power'])
+p = q.Parser('b+b+a', [1], rng=random.Random(13), symbol_domains=q.compile_table(weighted_rows))
+v = nums(p.parse())
+assert v[0] == v[1] == 3*p.mapping_samples['b','a']
+assert 'a' not in p.fixed_values
+
+# All three generators, uniqueness, reproducibility, and preset persistence.
+source_cfg = dict(q.DEFAULT_SETTINGS, count='12', seed='2026', probability='1',
+                  random_mode='偽隨機', template='x^2+bx+c', symbol_table=json.dumps(random_source_rows))
+for mode in q.GENERATOR_MODES:
+    cfg = dict(source_cfg,generator_mode=mode)
+    batch = q.generate_batch(cfg,with_answers=True)
+    assert batch == q.generate_batch(cfg,with_answers=True)
+    assert [question for question,_ in batch] == q.generate_batch(cfg)
+    assert len({q.question_key(question) for question,_ in batch}) == 12
+    assert all(answer for _,answer in batch)
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp)/'random-source.json'
+        q.save_settings(cfg,path)
+        assert q.load_settings(path) == cfg
+        q.save_presets({'mapping':cfg},path)
+        assert q.load_presets(path)['mapping'] == cfg
+        q.save_presets({'mapping':[cfg]},path)
+        assert q.regenerate_recipe(q.load_question_presets(path)['mapping'],with_answers=True)[2] == [answer for _,answer in batch]
+print('Ordinary numeric mapping sources: private draws, fixed results, chains, exact fractions and three generator modes passed.')

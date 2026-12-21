@@ -1,6 +1,18 @@
 # MathGenerator
 
-版本 0.1.9 整合式題庫生成器：同一視窗切換 main mode / expansion / 配方法。
+版本 0.1.10 整合式題庫生成器：同一視窗切換 main mode / expansion / 配方法。
+
+## v0.1.10 固定映射支援普通隨機數字
+
+固定映射可以直接引用明確設定為「數字」的普通隨機佔位符。例如：
+
+| 佔位符 | 類型 | Domain | 映射 |
+| --- | --- | --- | --- |
+| a | 數字 | [1,10] | — |
+| c | 固定數字（單題） | 3 | — |
+| b | 固定映射 | — | ac |
+
+公式 ac 等同 a*c。每題第一次用到 b 時，b 自己從 a 的 Domain / Distribution 抽取一次來源，乘上 c；同一題的 b 全部使用同一結果。直接出現在模板中的 a 照常逐次抽樣，不會被 b 固定。例如模板 `a+b+a+b` 可能生成 `2+12+5+12`（b 私下抽到 a=4，c=3）。同一映射內重複引用 a 共用一次抽樣值，不同映射各自抽樣；引用固定數字或其他固定映射則維持同題共享。下一題全部重新抽樣（c 若為單一數字則仍為 3）。
 
 ## v0.1.9 配方法
 
@@ -31,10 +43,10 @@
 1. 在 Windows 執行 `setup.cmd`（第一次需要建立環境）。
 2. 執行 `build.cmd`，測試生成器與更新模組後打包 MathGenerator.exe 和 Updater.exe。
 3. `dist/` 是可執行發行版；`release/` 會生成兩個檔案：
-   - `MathGenerator-0.1.9-windows.zip`
-   - `MathGenerator-0.1.9-windows.zip.sha256`
-4. 到 https://github.com/ssonsuu/ssonsuu/releases/new ，選擇或建立標籤 `v0.1.9`，填入版本說明，將上述兩個檔案都上傳為 Release assets，發布正式版本，不勾選 prerelease。
-5. 下一次更新先修改 `app_version.py` 中的 VERSION（例如 0.1.10），提交原始碼，重跑 build.cmd，再以相同版本的 `v0.1.10` 標籤發布新的兩個資產。不要只上傳 GitHub 自動產生的 Source code ZIP。
+   - `MathGenerator-0.1.10-windows.zip`
+   - `MathGenerator-0.1.10-windows.zip.sha256`
+4. 到 https://github.com/ssonsuu/ssonsuu/releases/new ，選擇或建立標籤 `v0.1.10`，填入版本說明，將上述兩個檔案都上傳為 Release assets，發布正式版本，不勾選 prerelease。
+5. 下一次更新先修改 `app_version.py` 中的 VERSION（例如 0.1.11），提交原始碼，重跑 build.cmd，再以相同版本的 `v0.1.11` 標籤發布新的兩個資產。不要只上傳 GitHub 自動產生的 Source code ZIP。
 
 版本號由 app_version.py 統一控制，打包時自動產生 version.json 並產生 SHA-256。不要手動修改已發布的版本或 ZIP；若有修正應增加版本號。打包不再附帶專案內的私人 Preset JSON，避免公開或覆蓋使用者資料。前次 dist 保留在 build/stage-*/previous-dist。
 
@@ -64,7 +76,7 @@ EXE 的設定、一般 Preset、出題 Preset、Domain/Distribution 庫和更新
 在佔位符表格新增 c，類型選「固定數字（單題）」，集合例如 `2,3,4,5`。模板 `(x+c)(x-c)` 的兩個 c 在同一題使用相同抽樣值；下一題重新抽樣。任意非保留英文字母皆可設定，`*` 仍是普通數字，`s` 保留為正負運算符。固定數字設定隨 Preset、出題 Preset 及自動記憶保存。展開式生成器也支援此類型。
 
 ## 固定映射（v0.1.6）
-在佔位符表格選「固定映射」，輸入運算公式。來源須先設為「固定數字（單題）」或「固定映射」。例如：
+在佔位符表格選「固定映射」，輸入運算公式。來源須先設為「數字」（v0.1.10 起）、「固定數字（單題）」或「固定映射」。以下為原有固定數字來源的例子：
 
 | 佔位符 | 類型 | Domain | 映射 |
 | --- | --- | --- | --- |
@@ -73,7 +85,7 @@ EXE 的設定、一般 Preset、出題 Preset、Domain/Distribution 庫和更新
 | c | 固定映射 | — | a^2 |
 | x | 代數 | x | — |
 
-模板 `x^2+bx+c`，若 a=3，則 b=6、c=9，生成 x²+6x+9。每題重新抽樣 a，一題內 a、b、c 各自固定。公式支援多來源、連鎖映射、+ - * / ^、括號、隱含乘法（如 2a）、abs() 與精確分數。指數須為 -100 至 100 的整數。來源不必出現在模板內；定義順序不影響求值。固定映射不獨立抽樣，不另設 Domain 或 Distribution；均衡抽樣請選來源佔位符。循環依賴、未知來源、普通數字或代數來源會被拒絕；抽到零分母等未定義映射時本次生成失敗，不以重抽掩蓋錯誤。支援 Main mode、Expansion、答案、Preset、出題 Preset 與自動記憶。
+模板 `x^2+bx+c`，若 a=3，則 b=6、c=9，生成 x²+6x+9。每題重新抽樣 a，一題內 a、b、c 各自固定。公式支援多來源、連鎖映射、+ - * / ^、括號、隱含乘法（如 2a 或 ac）、abs() 與精確分數。指數須為 -100 至 100 的整數。來源不必出現在模板內；定義順序不影響求值。固定映射不另設 Domain 或 Distribution；引用普通數字時由該映射個別抽取其來源，均衡抽樣請選來源佔位符。循環依賴、未知來源或代數來源會被拒絕；抽到零分母等未定義映射時本次生成失敗，不以重抽掩蓋錯誤。支援 Main mode、Expansion、配方法、答案、Preset、出題 Preset 與自動記憶。
 
 
 ## PDF 排版

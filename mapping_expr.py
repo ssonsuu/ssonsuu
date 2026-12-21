@@ -82,7 +82,7 @@ def compile_mapping(source):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id == 'abs' and len(node.args)==1 and not node.keywords):
             return ('abs', convert(node.args[0]))
-        raise ValueError('映射公式僅支援數字、固定佔位符、+ - * / ^、括號與 abs()')
+        raise ValueError('映射公式僅支援數字、數字佔位符、+ - * / ^、括號與 abs()')
     try:
         tree = convert(ast.parse(code, mode='eval').body)
     except (SyntaxError, RecursionError, ZeroDivisionError, OverflowError) as e:
@@ -98,8 +98,8 @@ def validate_mappings(rows):
             raise ValueError('循環映射：' + ' → '.join(active + [symbol]))
         active.append(symbol)
         for dep in rows[symbol][1].dependencies:
-            if dep not in rows or rows[dep][0] not in ('fixed_number', 'mapped'):
-                raise ValueError(f'{symbol} 的來源 {dep} 必須是已設定的固定數字或固定映射')
+            if dep not in rows or rows[dep][0] not in ('number', 'fixed_number', 'mapped'):
+                raise ValueError(f'{symbol} 的來源 {dep} 必須是已設定的數字、固定數字或固定映射')
             if rows[dep][0] == 'mapped':
                 visit(dep)
         active.pop()

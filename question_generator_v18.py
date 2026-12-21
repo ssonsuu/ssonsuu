@@ -85,6 +85,7 @@ class Parser:
         self.domain = domain
         self.symbol_domains = symbol_domains or {}
         self.fixed_values = {}  # reset for every Parser / question
+        self.mapping_samples = {}  # (mapping owner, ordinary numeric source)
         self.algebra_placeholders = set(algebra_placeholders)
         self.algebra_domain = algebra_domain
         self.rng = rng
@@ -146,6 +147,20 @@ class Parser:
             n = Node('power', None, n, self.unary())
         return n
 
+    def resolve_mapping_source(self, owner, symbol):
+        """A mapping samples each ordinary numeric source once, privately.
+
+        Direct occurrences of that symbol still use the normal sampler.
+        Fixed and mapped sources retain their existing per-question sharing.
+        """
+        kind, spec = self.symbol_domains[symbol]
+        if kind == 'number':
+            key = (owner, symbol)
+            if key not in self.mapping_samples:
+                self.mapping_samples[key] = Fraction(self.sampler.choice(symbol, spec))
+            return self.mapping_samples[key]
+        return self.resolve_fixed(symbol)
+
     def resolve_fixed(self, symbol):
         if symbol not in self.fixed_values:
             kind, spec = self.symbol_domains[symbol]
@@ -153,7 +168,7 @@ class Parser:
                 value = self.sampler.choice(symbol, spec)
             elif kind == 'mapped':
                 try:
-                    value = spec.evaluate(self.resolve_fixed)
+                    value = spec.evaluate(lambda dep: self.resolve_mapping_source(symbol, dep))
                 except ValueError as e:
                     raise ValueError(f'固定映射 {symbol}：{e}') from e
             else:
@@ -1368,7 +1383,7 @@ def question_generator(initial_mode=None):
         ttk.Label(dialog,text='映射公式（例：2*a、a^2）').grid(row=5,column=0,padx=8,pady=5)
         map_entry = ttk.Entry(dialog,textvariable=map_var,width=40)
         map_entry.grid(row=5,column=1,padx=8)
-        ttk.Label(dialog,text='來源須先設為固定數字或固定映射。').grid(row=6,column=0,columnspan=2,padx=8)
+        ttk.Label(dialog,text='來源可為數字、固定數字或固定映射；普通數字由各映射獨立抽樣一次。').grid(row=6,column=0,columnspan=2,padx=8)
 
         def update_single(*args):
             if kind.get() not in (KIND_LABELS['algebra'],KIND_LABELS['mapped']) and spec.get() == CUSTOM_SINGLE:
