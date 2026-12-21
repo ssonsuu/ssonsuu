@@ -1,6 +1,11 @@
 # MathGenerator
 
-版本 0.1.6 整合式題庫生成器：同一視窗切換 main mode / expansion。
+版本 0.1.8 整合式題庫生成器：同一視窗切換 main mode / expansion。
+
+## v0.1.8 修正
+
+- 答案引擎保留零底數指數的正值限制，例如 0^x=0 的實數解為 x>0，0^x=1 無解（0^0 未定義）。無法可靠判定實數定義域的變數指數改顯示 Unable to evaluate，不再誤判為全體實數。
+- 固定映射拒絕相鄰的數字 Token 與不合法的小數格式，例如 1.2.3、0..5、1 2；正常的隱含乘法（2a、(a+1)(a-1)）不受影響。
 
 ## Windows 開發
 - 已安裝 Python 3.10+（含 tkinter）；setup 不會下載 Python。
@@ -15,10 +20,10 @@
 1. 在 Windows 執行 `setup.cmd`（第一次需要建立環境）。
 2. 執行 `build.cmd`，測試生成器與更新模組後打包 MathGenerator.exe 和 Updater.exe。
 3. `dist/` 是可執行發行版；`release/` 會生成兩個檔案：
-   - `MathGenerator-0.1.6-windows.zip`
-   - `MathGenerator-0.1.6-windows.zip.sha256`
-4. 到 https://github.com/ssonsuu/ssonsuu/releases/new ，選擇或建立標籤 `v0.1.6`，填入版本說明，將上述兩個檔案都上傳為 Release assets，發布正式版本，不勾選 prerelease。
-5. 下一次更新先修改 `app_version.py` 中的 VERSION（例如 0.1.7），提交原始碼，重跑 build.cmd，再以相同版本的 `v0.1.7` 標籤發布新的兩個資產。不要只上傳 GitHub 自動產生的 Source code ZIP。
+   - `MathGenerator-0.1.8-windows.zip`
+   - `MathGenerator-0.1.8-windows.zip.sha256`
+4. 到 https://github.com/ssonsuu/ssonsuu/releases/new ，選擇或建立標籤 `v0.1.8`，填入版本說明，將上述兩個檔案都上傳為 Release assets，發布正式版本，不勾選 prerelease。
+5. 下一次更新先修改 `app_version.py` 中的 VERSION（例如 0.1.9），提交原始碼，重跑 build.cmd，再以相同版本的 `v0.1.9` 標籤發布新的兩個資產。不要只上傳 GitHub 自動產生的 Source code ZIP。
 
 版本號由 app_version.py 統一控制，打包時自動產生 version.json 並產生 SHA-256。不要手動修改已發布的版本或 ZIP；若有修正應增加版本號。打包不再附帶專案內的私人 Preset JSON，避免公開或覆蓋使用者資料。前次 dist 保留在 build/stage-*/previous-dist。
 

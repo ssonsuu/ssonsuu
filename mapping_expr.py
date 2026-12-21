@@ -44,6 +44,8 @@ class MappingExpression:
 
 def compile_mapping(source):
     # No eval or arbitrary code execution; AST is converted to a tiny arithmetic tree.
+    if re.search(r'(?<=[\d.])\s+(?=[\d.])', source):
+        raise ValueError('數字之間須有明確的運算符')
     source = re.sub(r'\s+', '', source)
     if not source or len(source) > 512:
         raise ValueError('映射公式不可空白或超過 512 字元')
@@ -55,6 +57,10 @@ def compile_mapping(source):
     parts = []
     last = ''
     for token in tokens:
+        # Implicit multiplication is valid for 2a or (a+1)(a-1), but
+        # adjacent numeric tokens indicate a malformed numeric literal.
+        if number(last) and number(token):
+            raise ValueError('數字格式錯誤：數字之間須有明確的運算符')
         if (number(last) or letter(last) or last == ')') and (
                 number(token) or letter(token) or token in ('(', 'abs')):
             parts.append('*')

@@ -786,7 +786,7 @@ def answer_latex(node):
     Equations in one unknown are solved over the reals; multi-variable
     equations are reduced to equivalent relations instead of inventing a target.
     """
-    symbols, exclusions, nonnegative = set(), [], []
+    symbols, exclusions, nonnegative, positive = set(), [], [], []
     def value(n):
         k = n.kind
         if k == 'num':
@@ -811,8 +811,35 @@ def answer_latex(node):
             return -a if n.value == '-' else a
         a, b = value(n.left), value(n.right)
         if k == 'power':
-            if a == 0 and b.is_nonpositive:
+            if b.is_real is False:
                 raise ZeroDivisionError
+            if a.is_zero is True:
+                # Preserve the original domain before SymPy simplifies 0**b.
+                # In this generator 0**0 and negative powers of zero are undefined.
+                if b.is_nonpositive is True:
+                    raise ZeroDivisionError
+                if b.is_positive is not True:
+                    if not b.free_symbols:
+                        raise ValueError('Cannot determine the sign of the exponent')
+                    positive.append(b)
+                return sp.S.Zero
+            if not b.is_Rational:
+                # Positive real bases admit real exponents. For other bases,
+                # a variable exponent may have a non-interval real domain
+                # (e.g. negative bases at rational exponents). Do not invent
+                # a domain or allow cancellation to imply all real numbers.
+                if a.is_positive is not True:
+                    if b.is_irrational is True and not b.free_symbols:
+                        if a.is_negative is True:
+                            raise ZeroDivisionError
+                        if b.is_positive is True:
+                            nonnegative.append(a)
+                        elif b.is_negative is True:
+                            positive.append(a)
+                        else:
+                            raise ValueError('Cannot determine the sign of the exponent')
+                    else:
+                        raise ValueError('Cannot determine the real domain of a variable exponent')
             if b.is_nonpositive:
                 exclusions.append(a)
             if b.is_Rational and b.q % 2 == 0:
@@ -856,6 +883,7 @@ def answer_latex(node):
         variables = sorted(symbols, key=str)
         restrictions = list(dict.fromkeys(v for v in exclusions if v.free_symbols))
         root_restrictions = list(dict.fromkeys(v for v in nonnegative if v.free_symbols))
+        positive_restrictions = list(dict.fromkeys(v for v in positive if v.free_symbols))
         if node.kind == 'eq':
             differences = [reduced(a-b) for a,b in zip(terms,terms[1:])]
             if not variables:
@@ -867,6 +895,8 @@ def answer_latex(node):
                     domain=domain-sp.solveset(den,x,domain=sp.S.Reals)
                 for base in root_restrictions:
                     domain=sp.Intersection(domain, sp.solve_univariate_inequality(base>=0,x,relational=False))
+                for base in positive_restrictions:
+                    domain=sp.Intersection(domain, sp.solve_univariate_inequality(base>0,x,relational=False))
                 solutions=domain
                 for diff in differences:
                     if diff==0: continue
@@ -882,7 +912,9 @@ def answer_latex(node):
             result='='.join(tex(reduced(v)) for v in terms)
         else:
             result=tex(reduced(terms[0]))
-        conditions=[tex(v)+r'\ne 0' for v in restrictions]+[tex(v)+r'\ge 0' for v in root_restrictions]
+        conditions=([tex(v)+r'\ne 0' for v in restrictions]
+                    +[tex(v)+r'\ge 0' for v in root_restrictions]
+                    +[tex(v)+r'>0' for v in positive_restrictions])
         if conditions:
             result+=r'\quad ('+r',\;'.join(conditions)+')'
         return result

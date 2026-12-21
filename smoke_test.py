@@ -229,7 +229,15 @@ for expr, expected in [
     ('x=x+1',r'\varnothing'), ('x=2=3',r'\varnothing'),
     ('1/0',r'\text{Undefined}'), ('1=1',r'\text{True}'), ('1=2',r'\text{False}'),
     ('x/x',r'1\quad (x\ne 0)'), ('(x^(1/2))^2=x',r'x\in \left[0, \infty\right)'),
-    ('(-8)^(1/3)','-2'), ('x+y=2','x + y=2')
+    ('(-8)^(1/3)','-2'), ('x+y=2','x + y=2'),
+    ('0^x=0',r'x\in \left(0, \infty\right)'),
+    ('0^x=1',r'\varnothing'), ('0^0',r'\text{Undefined}'),
+    ('0^(-1)',r'\text{Undefined}'), ('0^3','0'),
+    ('0^(x-1)=0',r'x\in \left(1, \infty\right)'),
+    ('0^x',r'0\quad (x>0)'),
+    ('0^x+x=2','x=2'), ('0^x+x=-2',r'\varnothing'),
+    ('2^x=4','x=2'), ('x^x=x^x',r'\text{Unable to evaluate}'),
+    ('(-2)^x=(-2)^x',r'\text{Unable to evaluate}')
 ]:
     assert answer(expr)==expected,(expr,answer(expr))
 assert r'\in' in answer('x/x=1') and '0' in answer('x/x=1')
@@ -342,7 +350,8 @@ p=q.Parser('b-b', [1], symbol_domains=compiled)
 assert q.to_sympy(p.parse()) == 0 and 'a' in p.fixed_values
 assert compile_mapping('abs(-a)+a^-2+0.125+(a+1)(a-1)').evaluate(lambda _:F(2))==F(43,8)
 assert compile_mapping('0.12345678901234567890123456789').evaluate(lambda _:F(1))==F('0.12345678901234567890123456789')
-for bad in ('', 'a[0]', '__import__("os")', 'a//2', 'a%2', 'abs(a,a)', 's+1', '2**'):
+for bad in ('', 'a[0]', '__import__("os")', 'a//2', 'a%2', 'abs(a,a)', 's+1', '2**',
+            '1.2.3', '0..5', '2.3.4', '1 2', '1 .2', '1. 2'):
     try: compile_mapping(bad)
     except ValueError: pass
     else: raise AssertionError(f'invalid formula accepted: {bad}')
