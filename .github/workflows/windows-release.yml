@@ -1,6 +1,8 @@
 name: Windows release
 
 on:
+  # Release from master on explicit dispatch or a workflow configuration update.
+  # Regular source-code pushes do not publish releases automatically.
   workflow_dispatch:
   push:
     branches:
